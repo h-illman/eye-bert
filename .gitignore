@@ -12,3 +12,4 @@ platform/qdb/
 platform/tmp-clearbox/
 *.qws
 *.sopcinfo
+sim/*.log
