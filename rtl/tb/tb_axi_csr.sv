@@ -6,12 +6,10 @@ module tb_axi_csr;
   logic awvalid, awready, wvalid, wready, bvalid, bready, arvalid, arready, rvalid, rready;
   logic [3:0] wstrb;
   logic [1:0] bresp, rresp;
-  logic bert_en, cnt_rst, loopback_en, eye_en, snap_trig;
+  logic bert_en, cnt_rst, loopback_en, hold_lock, meas_start, snap_trig, xcvr_wr, xcvr_rd;
   logic [1:0] prbs_mode;
-  logic [4:0] tx_swing, tx_pre, tx_post, ctle_gain, vga_gain;
-  logic [5:0] phase_steps, volt_bins;
-  logic [31:0] dwell_cycles;
-  logic [11:0] eye_rd_addr;
+  logic [31:0] dwell_words, xcvr_wdata;
+  logic [23:0] xcvr_addr;
 
   axi_csr dut (
     .clk(clk), .resetn(resetn),
@@ -20,13 +18,12 @@ module tb_axi_csr;
     .s_axi_bresp(bresp), .s_axi_bvalid(bvalid), .s_axi_bready(bready),
     .s_axi_araddr(araddr), .s_axi_arvalid(arvalid), .s_axi_arready(arready),
     .s_axi_rdata(rdata), .s_axi_rresp(rresp), .s_axi_rvalid(rvalid), .s_axi_rready(rready),
-    .bert_en(bert_en), .cnt_rst(cnt_rst), .loopback_en(loopback_en), .eye_en(eye_en),
-    .prbs_mode(prbs_mode), .tx_swing(tx_swing), .tx_pre(tx_pre), .tx_post(tx_post),
-    .ctle_gain(ctle_gain), .vga_gain(vga_gain), .phase_steps(phase_steps), .volt_bins(volt_bins),
-    .dwell_cycles(dwell_cycles), .snap_trig(snap_trig),
-    .pll_lock(1'b1), .rx_aligned(1'b1), .bert_active(bert_en), .eye_busy(1'b0), .snap_busy(1'b0),
+    .bert_en(bert_en), .cnt_rst(cnt_rst), .loopback_en(loopback_en), .hold_lock(hold_lock),
+    .prbs_mode(prbs_mode), .meas_start(meas_start), .dwell_words(dwell_words), .snap_trig(snap_trig),
+    .xcvr_addr(xcvr_addr), .xcvr_wdata(xcvr_wdata), .xcvr_wr(xcvr_wr), .xcvr_rd(xcvr_rd),
+    .pll_lock(1'b1), .rx_aligned(1'b1), .meas_busy(1'b0), .snap_busy(1'b1), .xcvr_busy(1'b0), .meas_invalid(1'b1),
     .bit_cnt(64'h1122334455667788), .err_cnt(64'h00000000000000AA), .max_burst(32'd7),
-    .eye_rd_addr(eye_rd_addr), .eye_rd_data(32'hCAFE0001));
+    .meas_err(64'h0000_0001_0000_0042), .xcvr_rdata(32'hCAFE0001), .dp_width(8'd32));
 
   task automatic wr(input [31:0] a, input [31:0] d, input [3:0] strb = 4'hF);
     @(negedge clk); awaddr=a; awvalid=1; wdata=d; wstrb=strb; wvalid=1;
@@ -38,66 +35,70 @@ module tb_axi_csr;
     wait(rvalid); d=rdata; @(negedge clk); arvalid=0; rready=1;
     @(negedge clk); rready=0;
   endtask
+  task automatic chk(input [31:0] a, input [31:0] e, input string what);
+    logic [31:0] v; rd(a, v);
+    if (v !== e) begin $error("%s: read %h expected %h", what, v, e); $fatal(1); end
+  endtask
 
-  logic [31:0] v;
-  logic saw_cnt_rst=0, saw_snap=0;
+  int n_cnt=0, n_meas=0, n_snap=0, n_wr=0, n_rd=0, wide=0;
+  logic cnt_q=0, meas_q=0, snap_q=0, wr_q=0, rd_q=0;
   always @(posedge clk) begin
-    if (cnt_rst) saw_cnt_rst<=1;
-    if (snap_trig) saw_snap<=1;
+    n_cnt += cnt_rst; n_meas += meas_start; n_snap += snap_trig; n_wr += xcvr_wr; n_rd += xcvr_rd;
+    if ((cnt_rst & cnt_q) | (meas_start & meas_q) | (snap_trig & snap_q) | (xcvr_wr & wr_q) | (xcvr_rd & rd_q)) wide++;
+    cnt_q <= cnt_rst; meas_q <= meas_start; snap_q <= snap_trig; wr_q <= xcvr_wr; rd_q <= xcvr_rd;
   end
 
   initial begin
     resetn=0; awvalid=0; wvalid=0; bready=0; arvalid=0; rready=0;
     repeat(4) @(negedge clk); resetn=1;
 
-    rd(32'h10, v); if (v !== 32'd1000000) begin $error("DWELL reset %h", v); $fatal(1); end
-    rd(32'h04, v); if (v !== 32'h0000000F) begin $error("TX_CFG reset %h", v); $fatal(1); end
-    $display("reset values verified");
+    chk(32'h00, 32'h0, "CTRL reset");
+    chk(32'h10, 32'd31250, "DWELL reset");
+    chk(32'h64, 32'h0000_0220, "INFO width/version");
+    $display("reset values and INFO verified");
 
-    wr(32'h00, 32'h0000_0017);
-    if (bert_en!==1 || loopback_en!==1 || prbs_mode!==2'b01) begin $error("CTRL fields"); $fatal(1); end
-    rd(32'h00, v); if (v[0]!==1'b1 || v[5:4]!==2'b01) begin $error("CTRL readback %h", v); $fatal(1); end
+    wr(32'h00, 32'h0000_001D);
+    if (!bert_en || !loopback_en || !hold_lock || prbs_mode !== 2'b01) begin $error("CTRL fields"); $fatal(1); end
+    chk(32'h00, 32'h0000_001D, "CTRL readback");
 
-    wr(32'h00, 32'h0000_0002);
-    repeat(3) @(posedge clk); #1;
-    if (!saw_cnt_rst) begin $error("cnt_rst not pulsed"); $fatal(1); end
-    if (cnt_rst!==1'b0) begin $error("cnt_rst stuck"); $fatal(1); end
-    $display("cnt_rst one-cycle pulse verified");
-
+    wr(32'h00, 32'h0000_0063);   // cnt_rst + meas_start pulses, PRBS31, bert_en
     wr(32'h14, 32'h1);
+    wr(32'h28, 32'h1);
+    wr(32'h28, 32'h2);
     repeat(3) @(posedge clk); #1;
-    if (!saw_snap) begin $error("snap_trig not pulsed"); $fatal(1); end
-    if (snap_trig!==1'b0) begin $error("snap_trig stuck"); $fatal(1); end
-    $display("snap_trig one-cycle pulse verified");
+    if (n_cnt!==1 || n_meas!==1 || n_snap!==1 || n_wr!==1 || n_rd!==1 || wide!==0) begin
+      $error("W1P pulses cnt=%0d meas=%0d snap=%0d wr=%0d rd=%0d wide=%0d", n_cnt, n_meas, n_snap, n_wr, n_rd, wide); $fatal(1);
+    end
+    chk(32'h00, 32'h0000_0021, "W1P bits read back 0");
+    chk(32'h28, 32'h0, "XCVR_CMD reads 0");
+    $display("five W1P fields: exactly one single-cycle pulse each, read back 0");
 
-    wr(32'h04, {17'b0, 5'd3, 5'd2, 5'd31});
-    if (tx_swing!==5'd31 || tx_pre!==5'd2 || tx_post!==5'd3) begin $error("TX_CFG"); $fatal(1); end
-
-    // byte-strobe partial write: only byte 0 of DWELL
     wr(32'h10, 32'hFFFF_FF42, 4'b0001);
-    rd(32'h10, v);
-    if (v !== ((32'd1000000 & 32'hFFFFFF00) | 32'h42)) begin $error("strobe write %h", v); $fatal(1); end
-    $display("byte-strobe partial write verified");
+    chk(32'h10, (32'd31250 & 32'hFFFFFF00) | 32'h42, "byte-strobe DWELL");
+    wr(32'h20, 32'hFFAB_CDEF);
+    chk(32'h20, 32'h00AB_CDEF, "XCVR_ADDR 24-bit");
+    wr(32'h24, 32'h1234_5678);
+    if (xcvr_addr !== 24'hABCDEF || xcvr_wdata !== 32'h12345678) begin $error("xcvr outputs"); $fatal(1); end
+    $display("byte strobes and reconfig address/data verified");
 
-    rd(32'h44, v); if (v!==32'h55667788) begin $error("BIT_LO %h", v); $fatal(1); end
-    rd(32'h48, v); if (v!==32'h11223344) begin $error("BIT_HI %h", v); $fatal(1); end
-    rd(32'h54, v); if (v!==32'd7) begin $error("BURST %h", v); $fatal(1); end
-    rd(32'h40, v); if (v[1:0]!==2'b11 || v[2]!==bert_en) begin $error("STATUS %h", v); $fatal(1); end
+    chk(32'h40, 32'h0000_0057, "STATUS packing");
+    chk(32'h44, 32'h55667788, "BIT_LO");
+    chk(32'h48, 32'h11223344, "BIT_HI");
+    chk(32'h4C, 32'h000000AA, "ERR_LO");
+    chk(32'h54, 32'd7, "BURST");
+    chk(32'h58, 32'h42, "MEAS_ERR_LO");
+    chk(32'h5C, 32'h1, "MEAS_ERR_HI");
+    chk(32'h60, 32'hCAFE0001, "XCVR_RDATA");
 
-    wr(32'h58, 32'h0000_0ABC);
-    if (eye_rd_addr!==12'hABC) begin $error("EYE_ADDR"); $fatal(1); end
-    rd(32'h5C, v); if (v!==32'hCAFE0001) begin $error("EYE_DATA %h", v); $fatal(1); end
-
-    // back-to-back transactions
     for (int i = 0; i < 8; i++) begin
-      wr(32'h08, i);
-      rd(32'h08, v);
-      if (v[4:0] !== i[4:0]) begin $error("b2b iteration %0d: %h", i, v); $fatal(1); end
+      wr(32'h10, i * 32'h01010101);
+      chk(32'h10, i * 32'h01010101, "back-to-back");
     end
     $display("8 back-to-back write/read pairs verified");
 
-    rd(32'hF0, v); if (v!==32'hDEAD_BEEF) begin $error("unmapped read %h", v); $fatal(1); end
-    $display("unmapped address returns sentinel");
+    chk(32'h08, 32'hDEAD_BEEF, "removed TX/RX_CFG offset");
+    chk(32'hF0, 32'hDEAD_BEEF, "unmapped");
+    $display("unmapped addresses return sentinel");
 
     $display("tb_axi_csr PASS");
     $finish;

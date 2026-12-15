@@ -1,56 +1,72 @@
-# Eyebert Register Map
+# Eyebert Register Map (v2)
 
-All registers are accessed over the HPS lightweight HPS-to-FPGA AXI-Lite bridge at
-base address `0xFF200000`. Data width is 32 bits, addresses are word-aligned. Control
-registers live in the `hps_clk` domain and are synchronized into the transceiver
-recovered clock domain with 2FF synchronizers; status registers travel the opposite
-direction the same way. The `cnt_rst` bit is self-clearing — write 1 and the hardware
-generates a single-cycle pulse.
+All registers sit behind the HPS lightweight HPS-to-FPGA AXI-Lite bridge at
+base `0xFF200000`. 32-bit data, word-aligned addresses. Unmapped reads return
+`0xDEADBEEF`. `W1P` fields are write-one-to-pulse: the write generates one
+event and the field reads back 0.
 
-## Control Registers (HPS write, FPGA read)
+The datapath is `W` bits wide (one transceiver parallel word per recovered
+clock, `W = 32` by default). Software reads `W` from `INFO.dp_width` and never
+hard-codes it.
 
-| Offset | Name    | Bits    | Field          | Reset       | R/W | Description                              |
-|--------|---------|---------|----------------|-------------|-----|------------------------------------------|
-| 0x00   | CTRL    | [0]     | `bert_en`      | 0           | RW  | Enable BERT operation                    |
-| 0x00   | CTRL    | [1]     | `cnt_rst`      | 0           | W1P | Pulse-reset BER counters (auto-clears)   |
-| 0x00   | CTRL    | [2]     | `loopback_en`  | 0           | RW  | Enable internal analog loopback          |
-| 0x00   | CTRL    | [3]     | `eye_en`       | 0           | RW  | Enable eye diagram sweep mode            |
-| 0x00   | CTRL    | [5:4]   | `prbs_mode`    | 0           | RW  | 00=PRBS7, 01=PRBS15, 10=PRBS31           |
-| 0x04   | TX_CFG  | [4:0]   | `tx_swing`     | 5'h0F       | RW  | TX voltage swing (Native PHY units)      |
-| 0x04   | TX_CFG  | [9:5]   | `tx_pre`       | 5'h00       | RW  | TX pre-emphasis                          |
-| 0x04   | TX_CFG  | [14:10] | `tx_post`      | 5'h00       | RW  | TX post-emphasis                         |
-| 0x08   | RX_CFG  | [4:0]   | `ctle_gain`    | 5'h08       | RW  | CTLE gain                                |
-| 0x08   | RX_CFG  | [9:5]   | `vga_gain`     | 5'h04       | RW  | VGA gain                                 |
-| 0x0C   | EYE_CFG | [5:0]   | `phase_steps`  | 6'd32       | RW  | Phase interpolator steps per sweep       |
-| 0x0C   | EYE_CFG | [11:6]  | `volt_bins`    | 6'd32       | RW  | Voltage bins per phase step              |
-| 0x10   | DWELL   | [31:0]  | `dwell_cycles` | 32'd1000000 | RW  | Bit periods per eye sample point         |
-| 0x14   | SNAP    | [0]     | `snap`         | 0           | W1P | Trigger atomic counter snapshot          |
+## Control (HPS write)
 
-## Status Registers (FPGA write, HPS read)
+| Offset | Name       | Bits    | Field          | Reset    | R/W | Description |
+|--------|------------|---------|----------------|----------|-----|-------------|
+| 0x00   | CTRL       | [0]     | `bert_en`      | 0        | RW  | Enable generator and checker |
+| 0x00   | CTRL       | [1]     | `cnt_rst`      | 0        | W1P | Clear the running bit/error/burst counters |
+| 0x00   | CTRL       | [2]     | `loopback_en`  | 0        | RW  | Transceiver internal serial loopback |
+| 0x00   | CTRL       | [3]     | `hold_lock`    | 0        | RW  | Hold off loss-of-lock (set while a sweep moves the sampler between windows) |
+| 0x00   | CTRL       | [5:4]   | `prbs_mode`    | 0        | RW  | 00=PRBS7, 01=PRBS15, 10=PRBS31 |
+| 0x00   | CTRL       | [6]     | `meas_start`   | 0        | W1P | Start one gated measurement window |
+| 0x10   | DWELL      | [31:0]  | `dwell_words`  | 31250    | RW  | Window length in datapath words (bits = `dwell_words × W`) |
+| 0x14   | SNAP       | [0]     | `snap`         | 0        | W1P | Atomic snapshot of the running counters |
+| 0x20   | XCVR_ADDR  | [23:0]  | `xcvr_addr`    | 0        | RW  | Transceiver reconfiguration address |
+| 0x24   | XCVR_WDATA | [31:0]  | `xcvr_wdata`   | 0        | RW  | Reconfiguration write data |
+| 0x28   | XCVR_CMD   | [0]     | `xcvr_wr`      | 0        | W1P | Issue a reconfiguration write |
+| 0x28   | XCVR_CMD   | [1]     | `xcvr_rd`      | 0        | W1P | Issue a reconfiguration read |
 
-| Offset | Name     | Bits   | Field            | R/W | Description                              |
-|--------|----------|--------|------------------|-----|------------------------------------------|
-| 0x40   | STATUS   | [0]    | `pll_lock`       | RO  | Native PHY PLL locked                    |
-| 0x40   | STATUS   | [1]    | `rx_aligned`     | RO  | PRBS receiver aligned (BER lock)         |
-| 0x40   | STATUS   | [2]    | `bert_active`    | RO  | BERT running                             |
-| 0x40   | STATUS   | [3]    | `eye_busy`       | RO  | Eye sweep in progress                    |
-| 0x40   | STATUS   | [4]    | `snap_busy`      | RO  | Snapshot handshake in flight             |
-| 0x44   | BIT_LO   | [31:0] | `bit_cnt[31:0]`  | RO  | Bit counter low word                     |
-| 0x48   | BIT_HI   | [31:0] | `bit_cnt[63:32]` | RO  | Bit counter high word                    |
-| 0x4C   | ERR_LO   | [31:0] | `err_cnt[31:0]`  | RO  | Error counter low word                   |
-| 0x50   | ERR_HI   | [31:0] | `err_cnt[63:32]` | RO  | Error counter high word                  |
-| 0x54   | BURST    | [31:0] | `max_burst`      | RO  | Longest consecutive error run            |
-| 0x58   | EYE_ADDR | [11:0] | `eye_rd_addr`    | RW  | Histogram read address `{phase[5:0], volt[5:0]}` |
-| 0x5C   | EYE_DATA | [31:0] | `eye_rd_data`    | RO  | Histogram bin at `eye_rd_addr`           |
+## Status (HPS read)
 
-## Access Notes
+| Offset | Name        | Bits    | Field          | Description |
+|--------|-------------|---------|----------------|-------------|
+| 0x40   | STATUS      | [0]     | `pll_lock`     | Transceiver PLL locked |
+| 0x40   | STATUS      | [1]     | `rx_aligned`   | Checker locked to the incoming PRBS |
+| 0x40   | STATUS      | [2]     | `bert_active`  | `bert_en` as seen by the CSR |
+| 0x40   | STATUS      | [3]     | `meas_busy`    | Window in flight (set by the `meas_start` write itself, so no read-after-write race) |
+| 0x40   | STATUS      | [4]     | `snap_busy`    | Snapshot handshake in flight |
+| 0x40   | STATUS      | [5]     | `xcvr_busy`    | Reconfiguration access in flight |
+| 0x40   | STATUS      | [6]     | `meas_invalid` | Last window unusable (checker not locked at start, or `bert_en` dropped) |
+| 0x44   | BIT_LO      | [31:0]  | `bit_lo`       | Snapshot bit count [31:0] |
+| 0x48   | BIT_HI      | [31:0]  | `bit_hi`       | Snapshot bit count [63:32] |
+| 0x4C   | ERR_LO      | [31:0]  | `err_lo`       | Snapshot error count [31:0] |
+| 0x50   | ERR_HI      | [31:0]  | `err_hi`       | Snapshot error count [63:32] |
+| 0x54   | BURST       | [31:0]  | `max_burst`    | Snapshot longest error run in bits (spans word boundaries) |
+| 0x58   | MEAS_ERR_LO | [31:0]  | `meas_err_lo`  | Errors in the last window [31:0] |
+| 0x5C   | MEAS_ERR_HI | [31:0]  | `meas_err_hi`  | Errors in the last window [63:32] |
+| 0x60   | XCVR_RDATA  | [31:0]  | `xcvr_rdata`   | Data from the last reconfiguration read |
+| 0x64   | INFO        | [7:0]   | `dp_width`     | Datapath width `W` |
+| 0x64   | INFO        | [15:8]  | `version`      | Register map version (2) |
 
-- Counter reads are snapshot-based: write 1 to `SNAP`, poll `STATUS.snap_busy`
-  until clear (a few hundred nanoseconds), then read `BIT_*`/`ERR_*`/`BURST`.
-  The snapshot crosses clock domains with a req/ack toggle handshake, so the
-  64-bit values are atomic and tear-free. `BertCtrl.get_ber()` does this
-  automatically.
-- The eye histogram readback is two-step: write the bin address to `EYE_ADDR`,
-  then read `EYE_DATA`. The address crosses into the recovered clock domain, the
-  BRAM read is registered, and the data crosses back; the AXI bridge round-trip
-  time exceeds the synchronizer latency, so back-to-back accesses are safe.
+## Access notes
+
+- **Running counters** are snapshot-based: write `SNAP`, poll
+  `STATUS.snap_busy` low, read `BIT_*`/`ERR_*`/`BURST`. A req/ack toggle
+  handshake makes the 64-bit values tear-free.
+- **Gated measurement** is the primitive every sweep is built on: write
+  `DWELL`, write `CTRL.meas_start`, poll `STATUS.meas_busy` low, read
+  `MEAS_ERR_*` and check `STATUS.meas_invalid`. The window covers exactly
+  `dwell_words × W` bits. While a window is open the checker's loss-of-lock
+  detector is held off, so points far outside the eye (BER near 0.5) are
+  measured instead of knocking the checker back into hunt. That is sound
+  because a locked checker generates its reference from its own state, not
+  from received bits.
+- **Reconfiguration window**: write `XCVR_ADDR` (and `XCVR_WDATA` for a
+  write), write `XCVR_CMD`, poll `STATUS.xcvr_busy` low, read `XCVR_RDATA`
+  after a read. It is a thin Avalon-MM master onto the transceiver's
+  reconfiguration port. PMA attribute addresses (TX swing and emphasis, CTLE,
+  VGA, sampling phase and threshold offsets) live in software
+  (`software/python/csr_map.py`, `PMA_GTS`) so bring-up can fill them in
+  without touching RTL.
+- **Bit order**: bit 0 of every datapath word is the first bit on the wire
+  (LSB-first, the Intel/AMD transceiver convention).

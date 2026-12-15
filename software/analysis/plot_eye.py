@@ -1,84 +1,93 @@
+"""Statistical eye: log10 BER over (phase, threshold) offsets, BER contours, eye width/height at a BER."""
+import argparse
 import glob
 import os
 import sys
-import time
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import matplotlib.patches as patches
 import numpy as np
 
-RESULTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           "..", "..", "results")
-
-plt.rcParams.update({
-    "font.family": "sans-serif",
-    "font.size": 11,
-    "figure.dpi": 100,
-})
+RESULTS_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "results"))
+CONTOURS = (1e-3, 1e-6, 1e-9, 1e-12)
 
 
-def latest_npz(modes=("eye",)):
-    files = sorted(glob.glob(os.path.join(RESULTS_DIR, "sweep_*.npz")), reverse=True)
-    for f in files:
-        if str(np.load(f)["mode"]) in modes:
-            return f
-    sys.exit(f"no sweep results with mode in {modes} found in results/")
+def latest(mode="eye"):
+    files = sorted(glob.glob(os.path.join(RESULTS_DIR, f"{mode}_*.npz")))
+    return files[-1] if files else sys.exit(f"no {mode}_*.npz in {RESULTS_DIR}")
 
 
-def find_eye_opening(hist):
-    norm = hist.astype(float) / max(hist.max(), 1)
-    open_mask = norm < 0.05
-    best = (0, 0, 0, 0, 0)
-    P, V = open_mask.shape
-    for p0 in range(P):
-        for v0 in range(V):
-            if not open_mask[p0, v0]:
-                continue
-            pmax = p0
-            while pmax + 1 < P and open_mask[pmax + 1, v0]:
-                pmax += 1
-            vmax = v0
-            while vmax + 1 < V and open_mask[p0:pmax + 1, vmax + 1].all():
-                vmax += 1
-            area = (pmax - p0 + 1) * (vmax - v0 + 1)
-            if area > best[0]:
-                best = (area, p0, v0, pmax, vmax)
-    return best[1:]
+def _opening(x, lb, target):
+    """Span of x around the lowest-BER point where log10 BER < target (linear interp in log BER)."""
+    lt = np.log10(target)
+    c = int(np.nanargmin(lb))
+    if not lb[c] < lt:
+        return np.nan, np.nan
+    ends = []
+    for step in (-1, 1):
+        i = c
+        while 0 <= i + step < len(x) and lb[i + step] < lt:
+            i += step
+        j = i + step
+        if not 0 <= j < len(x):   # open to the edge of the scan
+            ends.append(x[i])
+        else:
+            ends.append(x[i] + (x[j] - x[i]) * (lt - lb[i]) / (lb[j] - lb[i]))
+    return ends[0], ends[1]
+
+
+def eye_opening(phase, volt, logber, target):
+    v0 = int(np.argmin(np.abs(volt)))
+    p_l, p_r = _opening(phase, logber[:, v0], target)
+    if np.isnan(p_l):
+        return dict(width=0.0, height=0.0, p=(np.nan,) * 2, v=(np.nan,) * 2, pc=np.nan)
+    pc = (p_l + p_r) / 2
+    v_l, v_h = _opening(volt, logber[int(np.argmin(np.abs(phase - pc))), :], target)
+    return dict(width=p_r - p_l, height=v_h - v_l, p=(p_l, p_r), v=(v_l, v_h), pc=pc)
 
 
 def main():
-    path = sys.argv[1] if len(sys.argv) > 1 else latest_npz()
-    data = np.load(path)
-    if str(data["mode"]) != "eye":
-        sys.exit(f"{path} is not an eye sweep")
-    hist = data["hist"]
-    P, V = hist.shape
+    ap = argparse.ArgumentParser(description="Statistical eye from an eye sweep")
+    ap.add_argument("path", nargs="?", help="eye_*.npz (default: newest in results/)")
+    ap.add_argument("--ber", type=float, default=1e-6, help="BER at which eye width/height are reported")
+    args = ap.parse_args()
+    path = args.path or latest()
+    d = np.load(path)
+    if str(d["mode"]) != "eye":
+        sys.exit(f"{path} is mode={d['mode']}, not an eye sweep")
+    phase, volt = d["phase_ui"], d["volt"]
+    n, k = d["bits"].astype(float), d["errs"].astype(float)
+    nmin = n[n > 0].min()
+    floor = 3 / nmin                              # 95% bound for a zero-error point
+    with np.errstate(divide="ignore", invalid="ignore"):
+        logber = np.where(n > 0, np.log10(np.where(k > 0, k / n, 1 / n)), np.nan)   # 0 errors drawn at 1/N
+    if args.ber <= floor:
+        print(f"WARNING: --ber {args.ber:g} is at or below the 95% measurement floor 3/N = {floor:.1e}; "
+              "the opening is optimistic. Measure more bits per point.")
+    eye = eye_opening(phase, volt, logber, args.ber)
 
-    fig, ax = plt.subplots(figsize=(7, 5.5))
-    im = ax.imshow(hist.T, origin="lower", aspect="auto", cmap="inferno",
-                   extent=[0, 1, -1, 1], interpolation="nearest")
-    fig.colorbar(im, ax=ax, label="Hit count")
-
-    p0, v0, p1, v1 = find_eye_opening(hist)
-    eye_width = (p1 - p0 + 1) / P
-    eye_height = (v1 - v0 + 1) / V
-    rect = patches.Rectangle((p0 / P, 2 * v0 / V - 1),
-                             eye_width, 2 * eye_height,
-                             linewidth=1.5, edgecolor="#00E5FF",
-                             facecolor="none", linestyle="--")
-    ax.add_patch(rect)
-
-    ax.set_xlabel("Phase (UI)")
-    ax.set_ylabel("Voltage (normalized)")
-    ax.set_title(f"Eye diagram — width {eye_width:.2f} UI, height {eye_height:.2f} FS")
+    fig, ax = plt.subplots(figsize=(7.5, 5.5))
+    dp, dv = np.diff(phase).mean() / 2, np.diff(volt).mean() / 2
+    im = ax.imshow(logber.T, origin="lower", aspect="auto", cmap="Blues", vmin=np.log10(1 / nmin), vmax=np.log10(0.5),
+                   extent=[phase[0] - dp, phase[-1] + dp, volt[0] - dv, volt[-1] + dv], interpolation="nearest")
+    fig.colorbar(im, ax=ax, label=f"log10 BER  (bottom = 0 errors in {nmin:.0e} bits)")
+    levels = [c for c in sorted(CONTOURS) if c > floor]
+    if levels:
+        cs = ax.contour(phase, volt, logber.T, levels=np.log10(levels), colors="#191919", linewidths=1, linestyles="solid")
+        ax.clabel(cs, fmt={np.log10(c): f"{c:.0e}" for c in levels}, fontsize=8)
+    if eye["width"] > 0:
+        ax.plot(eye["p"], [0, 0], color="#f47230", lw=2)
+        ax.plot([eye["pc"]] * 2, eye["v"], color="#f47230", lw=2)
+    ax.set_xlabel("Sampling phase offset (UI)")
+    ax.set_ylabel("Threshold offset (normalized full scale)")
+    ax.set_title(f"Statistical eye: {eye['width']:.3f} UI x {eye['height']:.3f} FS at BER {args.ber:.0e}")
     fig.tight_layout()
-
-    ts = time.strftime("%Y%m%d_%H%M%S")
-    out = os.path.join(RESULTS_DIR, f"eye_diagram_{ts}.png")
-    fig.savefig(out, dpi=300)
-    print(f"eye_width={eye_width:.3f} UI  eye_height={eye_height:.3f} FS")
+    out = os.path.splitext(path)[0] + ".png"
+    fig.savefig(out, dpi=200)
+    skipped = [f"{c:.0e}" for c in CONTOURS if c <= floor]
+    print(f"eye_width={eye['width']:.3f} UI  eye_height={eye['height']:.3f} FS  at BER {args.ber:.0e}"
+          + (f"  (contours below the 3/N floor not drawn: {', '.join(skipped)})" if skipped else ""))
     print(f"saved {out}")
 
 

@@ -1,119 +1,120 @@
 # Eyebert
 
-**An open-source, fully scriptable SerDes bit error rate tester — with a
+**An open-source, fully scriptable SerDes bit error rate tester, with a
 simulation mode that runs on any machine, no FPGA required.**
 
 [![CI](https://github.com/h-illman/eye-bert/actions/workflows/ci.yml/badge.svg)](https://github.com/h-illman/eye-bert/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-High-speed link validation today means vendor GUIs: Intel's Transceiver
-Toolkit, Xilinx IBERT, or a $50k+ BERT instrument. They work, but they are
-closed, hard to script, and impossible to learn from — you can't read the
+High-speed link validation today means vendor GUIs (Intel's Transceiver
+Toolkit, Xilinx IBERT) or a $50k+ BERT instrument. They work, but they are
+closed, hard to script and impossible to learn from: you can't read the
 register map, you can't see the lock algorithm, and you can't run any of it
 without hardware on your desk.
 
-Eyebert fills that gap: a complete BERT — PRBS generation, error counting
-with lock/loss-of-lock, eye diagram capture — as readable SystemVerilog, a
-documented register map, and a Python toolchain you can drive from a script
-or a CI pipeline. A behavioral simulation backend means the entire software
-stack (sweeps, BER waterfalls, eye heatmaps) runs on a laptop, so the project
-is usable as a **learning tool and software testbed** even before the FPGA
-board enters the picture.
+Eyebert is a complete BERT as readable SystemVerilog, a documented register
+map and a small Python toolchain. It generates and checks PRBS at the
+transceiver's full parallel width, counts errors in exactly gated windows,
+and builds BER waterfalls, statistical eyes and a dual-Dirac jitter
+decomposition (RJ, DJ, TJ at 1e-12) from those windows. A behavioral backend
+runs the whole software stack on a laptop, so it is a learning tool and
+software testbed before the board enters the picture.
 
 | | |
 |---|---|
-| ![BER waterfall](docs/img/ber_waterfall_sim.png) | ![Eye diagram](docs/img/eye_diagram_sim.png) |
+| ![BER vs CTLE gain](docs/img/ber_waterfall_sim.png) | ![Statistical eye](docs/img/eye_diagram_sim.png) |
 
-*Output from simulation mode (`--sim`) — the CTLE bathtub curve and eye
-heatmap with automatic eye-opening extraction. Hardware results will replace
-these as bring-up progresses (see `docs/bringup_log.md`).*
+![Bathtub and jitter fit](docs/img/bathtub_jitter_sim.png)
+
+*Simulation mode (`--sim`, seed 7). The fit recovers the model's jitter:
+RJ 0.0178 UI rms (truth 0.0179), DJ 0.0541 UI (truth 0.0540), TJ(1e-12)
+0.298 UI. Hardware results will replace these (see `docs/bringup_log.md`).*
 
 ---
 
-## Try it in 60 seconds — no hardware
+## Try it in 60 seconds, no hardware
 
 ```bash
 git clone https://github.com/h-illman/eye-bert && cd eye-bert
 pip install -r requirements.txt
 cd software/python
-python sweep.py --mode ber_ctle --sim --bits 2e8   # CTLE gain sweep
-python sweep.py --mode eye --sim                   # eye diagram capture
+python sweep.py --mode ber_ctle --sim --bits 2e8                 # BER vs CTLE gain
+python sweep.py --mode eye      --sim --set tx_swing=24          # statistical eye
+python sweep.py --mode bathtub  --sim --set tx_swing=24          # phase bathtub
 cd ../analysis
-python plot_ber.py && python plot_eye.py           # renders to results/
+python plot_ber.py && python plot_eye.py && python jitter.py     # renders to results/
 ```
 
-The `--sim` flag swaps the `/dev/mem` backend for a behavioral model of the
-register map and a lossy channel. Same code paths, same register accesses,
-same plots — which is also how the software is tested in CI.
+`--sim` swaps the `/dev/mem` backend for a behavioral model of the register
+map and a lossy channel. Same code paths, same register accesses, same plots;
+it is also how CI tests the software.
 
 ## Run the RTL test suite
 
 ```bash
 sudo apt install iverilog
-make -C sim all     # 6 self-checking testbenches
+make -C sim all     # self-checking testbenches, several datapath widths
 make -C sim lint    # elaborate the full hierarchy
 ```
 
 | Testbench | Covers |
 |---|---|
-| `tb_prbs_gen` | 98k bits vs golden models, PRBS7/15/31 |
-| `tb_ber_counter` | lock, clean counting, exact error/burst counts |
-| `tb_eye_sampler` | raster FSM, histogram accumulation, readback |
-| `tb_axi_csr` | AXI4-Lite protocol, byte strobes, pulse regs, back-to-back |
-| `tb_stress` | PRBS period, mid-stream lock, mode switch, loss-of-lock → relock, dwell=1 |
-| `tb_bert_top` | **full system**: AXI → CDC → PRBS → serial loopback → snapshot readback |
+| `tb_prbs_gen` | 98k bits vs golden models, PRBS7/15/31, W = 1, 8, 32, 64, random stalls |
+| `tb_ber_counter` | lock from any phase, exact error and burst counts across word boundaries, lock hold under 50% errors |
+| `tb_ber_window` | gated window length, invalid on unlocked start or engine off |
+| `tb_stress` | lock time from every bit phase, mode switch, loss of lock and relock, eye-edge windows |
+| `tb_axi_csr` | AXI4-Lite protocol, byte strobes, write-1-pulse fields, back-to-back |
+| `tb_bert_top` | **full system** over three clocks: AXI → CDC → PRBS → PHY model loopback → windows, snapshots, transceiver reconfiguration |
 
 ---
 
 ## What it is
 
-The FPGA transmits a PRBS pattern through a multi-gigabit transceiver,
-receives it back over an SMA loopback, and compares every bit against a
-self-synchronizing local reference. The HPS (Linux on the ARM cores) drives
-everything over an AXI-Lite register map:
+The FPGA transmits PRBS through a multi-gigabit transceiver, receives it back
+over an SMA loopback and compares every bit against a self-synchronizing
+local reference. Linux on the HPS drives everything over an AXI-Lite register
+map:
 
-- **PRBS generator** — Galois LFSR, PRBS-7/15/31 (ITU-T O.150)
-- **BER counter** — self-syncing checker (locks in ~65 bits from any phase),
-  64-bit counters with race-free snapshot readout, burst-length tracking,
-  leaky-bucket loss-of-lock detection
-- **Eye sampler** — 2D histogram in BRAM, up to 64×64 phase/voltage raster
-- **AXI-Lite CSR** — full register map in [docs/register_map.md](docs/register_map.md)
-- **Python stack** — `mmap`-based control, sweep orchestration, publication-quality plots
+- **PRBS generator:** Galois LFSR, PRBS-7/15/31, W bits per clock (W = 32) on the transceiver TX clock
+- **Checker:** self-synchronizing (locks in 3 cycles at W = 32), dead-link guard, leaky-bucket loss of lock, 64-bit counters with race-free snapshots, burst tracking
+- **Gated windows:** exactly `dwell × W` bits per measurement, lock held through the window so BER up to 0.5 is counted exactly at the eye edge
+- **Transceiver access:** a reconfiguration window onto the PHY, so software sets TX swing and emphasis, CTLE and VGA gain, and sampler offsets
+- **Python stack:** `mmap` control, sweeps, statistical eye, bathtub, dual-Dirac jitter fit with confidence bounds
 
 Target hardware: **Terasic DE25-Standard** (Intel Agilex 5 SoC,
 A5ED013BB32AE4S) + **XTS-HSMC** SMA breakout. Quartus Pro + Buildroot Linux.
 
 ## Documentation
 
-- [Technical report](docs/technical_report.md) — theory, design decisions, verification deep-dive
-- [Architecture](docs/architecture.md) — block diagram, CDC strategy, lock algorithm
-- [Register map](docs/register_map.md) — every field, every offset
-- [Integration notes](docs/integration_notes.md) — Platform Designer wiring, first compile, first BER check
-- [Bring-up log](docs/bringup_log.md) — honest status of what's measured vs simulated
+- [Technical report](docs/technical_report.md): theory, design decisions, verification
+- [Architecture](docs/architecture.md): block diagram, clock domains, lock algorithm
+- [Register map](docs/register_map.md): every field, every offset (v2)
+- [Integration notes](docs/integration_notes.md): Platform Designer wiring, first compile, first BER check
+- [Bring-up log](docs/bringup_log.md): what's measured vs simulated
+- [Deviations](docs/deviations.md): where v2 departs from the original plan, and why
 
 ## Project status
 
 | Phase | Status |
 |---|---|
-| Phase 0 — environment setup | 🔄 In progress |
-| Phase 1 — RTL + verification + sim-mode toolchain | ✅ Complete (6/6 TBs, 8/8 unit tests, CI green) |
-| Phase 2 — transceiver bring-up | ⬜ Next — see [integration notes](docs/integration_notes.md) |
-| Phase 3 — external SMA loopback | ⬜ |
-| Phase 4 — hardware eye diagrams | ⬜ |
-| Phase 5 — measured results & writeup | ⬜ |
+| Phase 0: environment setup | 🔄 In progress |
+| Phase 1: RTL + verification + sim-mode toolchain | ✅ v2 complete: parallel datapath, gated windows, jitter analysis (all TBs, 34 unit tests) |
+| Phase 2: transceiver bring-up | ⬜ Next, see [integration notes](docs/integration_notes.md) |
+| Phase 3: external SMA loopback | ⬜ |
+| Phase 4: hardware statistical eye and jitter | ⬜ |
+| Phase 5: measured results and writeup | ⬜ |
 
 ## Repository layout
 
 ```
-rtl/              SystemVerilog — PRBS, BER counter, eye sampler, CSR, top, IP stubs
-rtl/tb/           6 self-checking testbenches + behavioral PHY model
-platform/         Quartus QSF/SDC
-software/python/  Control stack: csr_map, bert_ctrl, sweep, sim_backend
-software/analysis/ plot_ber, plot_eye
-software/tests/   pytest unit tests
-software/hps/     Buildroot config, device tree (Phase 2)
-docs/             Technical report, architecture, register map, bring-up log
-.github/          CI: RTL testbenches + Python tests + e2e sim sweeps on every push
+rtl/               SystemVerilog: prbs_gen, ber_counter, ber_window, axi_csr, bert_top, IP stubs
+rtl/tb/            Self-checking testbenches + behavioral PHY model
+platform/          Quartus QSF/SDC
+software/python/   Control stack: csr_map, bert_ctrl, sweep, sim_backend
+software/analysis/ plot_ber, plot_eye, jitter
+software/tests/    pytest unit tests
+docs/              Technical report, architecture, register map, deviations, bring-up log
+.github/           CI: RTL testbenches + Python tests + end-to-end sim sweeps on every push
 ```
 
 ## License

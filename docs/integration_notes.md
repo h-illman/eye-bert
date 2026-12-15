@@ -12,39 +12,53 @@
    so the CSR block lands at physical `0xFF200000`.
 4. Export `xcvr_refclk_p/n`, `tx_serial_p/n`, `rx_serial_p/n` to the top level.
    Clock `bert_top.hps_clk` from the HPS user clock (100 MHz).
-5. Remove `rtl/ip_stubs.sv` from the synthesis fileset once the real IP is
-   generated — the stubs exist only so the RTL elaborates standalone
-   (simulation uses `rtl/tb/phy_bfm.sv` behavioral models instead). Replace
-   the instantiations' module names with the generated IP names, or name the
-   generated IP to match.
+5. `rtl/ip_stubs.sv` is for simulation and lint only and is not in the
+   Quartus file list. In Quartus, `native_phy_xcvr` must come from the
+   generated transceiver IP: either name the generated IP variant
+   `native_phy_xcvr`, or wrap it in a thin module of that name whose ports
+   match the stub.
 
-## Native PHY IP Parameters
+## Transceiver PHY IP parameters
 
-Generate **Agilex 5 Transceiver Native PHY** from the IP catalog:
+Generate the Agilex 5 **GTS** transceiver PHY IP from the IP catalog
+(Agilex 5 has no separate reconfiguration controller; reconfiguration is a
+port on the PHY IP itself):
 
 - Data rate: start at **3.125 Gbps** for bring-up, raise after clean BER.
 - Reference clock: **156.25 MHz** from `HSMC_CLKOUT_p1` (matches the SDC).
-- PCS/PMA width: the scaffold RTL consumes one bit per `xcvr_rx_clk` cycle.
-  For real line rates configure a parallel width (e.g. 32 or 64) and add a
-  gearbox, or run the PRBS/checker datapath at the parallel width — this is
-  the main Phase 2 RTL task. The register map and software do not change.
-- Enable the **serial loopback** control input and tie it to `loopback_en`
-  (CTRL[2]) — this is the pre-SMA sanity path.
-- Enable the **reconfiguration interface** and connect it to the
-  Transceiver Reconfiguration Controller for runtime swing/emphasis/CTLE and
-  phase interpolator writes.
+- Parallel data width: **32 bits**, matching `bert_top`'s `W` parameter
+  (change `W` if you choose another width). Use a PMA-direct or basic PCS
+  mode that passes raw data bits, no 8b/10b or 64b/66b encoding and no
+  scrambler, since PRBS is already the payload. Bit 0 of each word is the
+  first bit on the wire; if the IP orders bits the other way, the checker
+  will still lock (the stream is self-consistent) but note it in the
+  bring-up log.
+- `tx_coreclkin`/`rx_coreclkin` are driven from `tx_clkout`/`rx_clkout`:
+  the generator runs on the TX clock, the checker on the recovered RX clock.
+- Enable the **serial loopback** input and tie it to `loopback_en`
+  (CTRL[2]). This is the pre-SMA sanity path.
+- Enable the **Avalon-MM reconfiguration interface**. `bert_top` drives it
+  from `hps_clk` with `RCFG_AW = 18` address bits and waitrequest semantics
+  (no `readdatavalid`). If the generated interface differs, adjust the
+  master in `bert_top.sv` (about 20 lines) and `RCFG_AW`.
+- After generation, fill `PMA_GTS` in `software/python/csr_map.py` from the
+  GTS PHY user guide: addresses and bit fields for TX swing, pre and post
+  emphasis, CTLE and VGA gain, and the sampler phase and threshold offsets,
+  plus `PHASE_STEPS_PER_UI` and `VOLT_STEPS_PER_FS`. Record the source
+  table in `docs/bringup_log.md`. Until then `set_pma` refuses with a clear
+  error, and only the BER and waterfall at default settings work.
 
 ## First Compile
 
 ```
-cd sim && make all        # all three testbenches must pass first
+cd sim && make all lint   # every testbench must pass first
 cd ../platform
 quartus_sh --flow compile bert_top
 ```
 
-`make all` runs all six testbenches under Icarus Verilog — unit, stress, and
-the full-system `tb_bert_top` with behavioral PHY; `make lint` elaborates the
-full hierarchy. Only then is a multi-hour Quartus compile worth starting. Program
+`make all` runs every testbench under Icarus Verilog (unit, stress and the
+full-system `tb_bert_top` with the behavioral PHY) and `make lint`
+elaborates the full hierarchy. Only then is a multi-hour Quartus compile worth starting. Program
 with `scripts/program_fpga.ps1`.
 
 ## First BER Check from Linux
@@ -56,32 +70,31 @@ with `scripts/program_fpga.ps1`.
 
 ```python
 from bert_ctrl import BertCtrl
-with BertCtrl() as c:
+with BertCtrl() as c:                 # checks INFO.version == 2
     c.field_write("loopback_en", 1)   # internal serial loopback first
-    c.set_prbs_mode(2)                # PRBS31
+    c.set_prbs_mode(31)
     c.field_write("bert_en", 1)
     print(c.get_status())             # expect pll_lock, then rx_aligned
-    c.reset_counters()
-    import time; time.sleep(1)
-    bit, err = c.get_ber()
-    print(f"bits={bit:,} errors={err} BER={err/bit:.2e}")
+    c.wait_aligned()
+    bits, errs = c.measure(31250 * 100)   # 100 Mbit gated window (W = 32)
+    print(f"bits={bits:,} errors={errs} BER<{3/bits:.1e}" if not errs else f"BER={errs/bits:.2e}")
 ```
 
-Expected: `rx_aligned=True`, `err=0` in internal loopback. Then move to the
+Expected: `rx_aligned=True`, `errs=0` in internal loopback. Then move to the
 SMA external loopback (`loopback_en=0`, cables on the XTS-HSMC card) and run
-`python sweep.py --mode ber_swing`.
+`python sweep.py --mode ber_swing` once `PMA_GTS` is filled.
 
 ## Signal Tap Probes for Phase 2 Bring-up
 
 Probe in the `xcvr_rx_clk` domain, triggered on `rx_aligned` rising:
 
-- `u_ber_counter.aligned`, `match_cnt`, `mismatch` — watch lock acquisition
-  and slip behavior; a match counter that repeatedly nears 64 and resets
-  indicates marginal signal integrity, not phase offset.
-- `u_native_phy.rx_is_lockedtodata` and `pll_locked` — CDR health before
+- `u_ber_counter.aligned`, `cnt_valid`, `err_pop`: watch lock acquisition.
+  An `aligned` that toggles repeatedly means marginal signal integrity, not
+  a phase problem; the checker locks from any bit phase.
+- `u_ber_window.busy`, `done`, `invalid`: confirm gated windows open and close.
+- `u_native_phy.rx_is_lockedtodata` and `pll_locked`: CDR health before
   blaming the digital logic.
-- `rx_bit` raw stream — confirm activity and rough transition density.
-- `u_eye_sampler.state`, `phase_idx`, `volt_idx`, `busy` — verify the raster
-  walks and terminates.
-- In the `hps_clk` domain, a second instance on `axi_csr.do_write` and
-  `waddr_q` confirms register traffic from Linux is arriving.
+- `rx_data`: confirm activity and rough transition density.
+- In the `hps_clk` domain, a second instance on the reconfiguration master
+  (`rc_read`, `rc_write`, `rc_wait`, `rc_addr`) confirms PMA accesses complete,
+  and one on `axi_csr` write traffic confirms registers arrive from Linux.

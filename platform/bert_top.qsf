@@ -11,9 +11,10 @@ set_global_assignment -name NUM_PARALLEL_PROCESSORS ALL
 
 set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/prbs_gen.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/ber_counter.sv
-set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/eye_sampler.sv
+set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/ber_window.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/axi_csr.sv
-set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/ip_stubs.sv
+# ip_stubs.sv is for simulation and lint only. In Quartus, native_phy_xcvr comes from the
+# generated GTS PHY IP (see docs/integration_notes.md); do not add the stub here.
 set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/bert_top.sv
 set_global_assignment -name SDC_FILE bert_top.sdc
 
