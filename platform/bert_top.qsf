@@ -27,7 +27,8 @@ set_global_assignment -name SDC_FILE bert_top.sdc
 # schematic, then assign with PIN_xx locations (docs/bringup_checklist.md, step 1):
 #   set_location_assignment PIN_<tx lane 0 p> -to tx_serial_p
 #   set_location_assignment PIN_<rx lane 0 p> -to rx_serial_p
-#   set_location_assignment PIN_AP120 -to xcvr_refclk_p     ;# unconfirmed
+#   set_location_assignment PIN_AP120 -to xcvr_refclk_p     ;# unconfirmed, HSMC pins 6/8
+# The second refclk input, AT120 (HSMC pins 2/4), is free for a separate RX CDR clock.
 # Usually the GTS PHY IP and the board's baseline QSF set the I/O standards for these pins.
 
 set_global_assignment -name ENABLE_SIGNALTAP OFF

@@ -27,10 +27,11 @@ Altera GTS Transceiver PHY User Guide 817660 v25.3.
 
 ## Before the session (no board needed)
 
-1. **Reference clock.** Settle how the GTS gets 156.25 MHz: read the schematic, then
-   either a small HSMC adapter with a 156.25 MHz oscillator on the refclk pins (plus
-   the XTS or SMA connectors for the lanes), or another card that already does this.
-   Decision for Drew.
+1. **Reference clock.** The GTS refclk inputs sit on HSMC pins 6/8 (`HSMC_GTS_REFCLK`,
+   AP120) and 2/4 (`HSMC_GTS_RX_REFCLK`, AT120); the XTS leaves pins 1 to 16 open.
+   Needed: an HSMC adapter with the four lanes on SMA and 156.25 MHz on pins 6/8
+   (100 to 380 MHz allowed, AC-coupled, 0.6 to 1.7 Vppd). Read the schematic first for
+   AC caps on those lines. Decision for Drew.
 2. **Pins.** Fill the transceiver and refclk pin assignments in `platform/bert_top.qsf`
    from the schematic (template is in the file).
 3. **Quartus project.** Quartus Prime Pro 25.1 or later (Terasic's Linux image uses a
