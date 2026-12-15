@@ -1,24 +1,56 @@
-import sys, os
+import os
+import re
+import sys
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "python"))
 import csr_map
+
+DOC = os.path.join(os.path.dirname(__file__), "..", "..", "docs", "register_map.md")
+ROW = re.compile(r"^\|\s*(0x[0-9A-Fa-f]+)\s*\|\s*(\w+)\s*\|\s*\[(\d+)(?::(\d+))?\]\s*\|\s*`(\w+)`\s*\|(.*)$")
+
+
+def doc_rows():
+    rows = []
+    for line in open(DOC):
+        m = ROW.match(line.strip())
+        if m:
+            off, reg, msb, lsb, name, rest = m.groups()
+            rows.append((int(off, 16), reg, int(msb), int(lsb if lsb is not None else msb), name,
+                         any(c.strip() == "W1P" for c in rest.split("|"))))
+    return rows
+
+
+def test_doc_parsed():
+    assert len(doc_rows()) >= 25
+
+
+def test_fields_match_register_map_doc():
+    rows = doc_rows()
+    assert {r[4]: (r[0], r[2], r[3]) for r in rows} == csr_map.FIELDS
+    assert {r[1]: r[0] for r in rows} == csr_map.REGS
+    assert {r[4] for r in rows if r[5]} == csr_map.W1P
 
 
 def test_field_math():
     assert csr_map.field("prbs_mode") == (0x00, 0x30, 4)
-    assert csr_map.field("tx_post") == (0x04, 0x7C00, 10)
-    assert csr_map.field("dwell_cycles") == (0x10, 0xFFFFFFFF, 0)
-    assert csr_map.field("snap_busy") == (0x40, 0x10, 4)
+    assert csr_map.field("meas_start") == (0x00, 0x40, 6)
+    assert csr_map.field("xcvr_addr") == (0x20, 0xFFFFFF, 0)
+    assert csr_map.field("version") == (0x64, 0xFF00, 8)
 
 
-def test_fields_within_32_bits():
+def test_fields_within_32_bits_and_no_overlap():
+    used = {}
     for name, (off, msb, lsb) in csr_map.FIELDS.items():
         assert 0 <= lsb <= msb <= 31, name
-        assert off in csr_map.REGS.values(), name
-
-
-def test_no_field_overlap_within_register():
-    by_off = {}
-    for name, (off, msb, lsb) in csr_map.FIELDS.items():
+        assert off in csr_map.REGS.values() and off % 4 == 0, name
         mask = ((1 << (msb - lsb + 1)) - 1) << lsb
-        assert (by_off.get(off, 0) & mask) == 0, f"{name} overlaps"
-        by_off[off] = by_off.get(off, 0) | mask
+        assert used.get(off, 0) & mask == 0, f"{name} overlaps"
+        used[off] = used.get(off, 0) | mask
+
+
+def test_pma_tables_cover_the_same_attributes():
+    from sim_backend import PMA_SIM
+    assert set(csr_map.PMA_GTS) == set(PMA_SIM) == {
+        "tx_swing", "tx_pre", "tx_post", "ctle_gain", "vga_gain", "eye_phase", "eye_volt"}
+    assert all(v[0] is None for v in csr_map.PMA_GTS.values())   # filled at bring-up, not guessed
+    assert csr_map.PMA_GTS["eye_phase"][3] and csr_map.PMA_GTS["eye_volt"][3]

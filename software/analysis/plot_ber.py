@@ -1,60 +1,68 @@
+"""BER vs a link setting (TX swing waterfall, CTLE bathtub). Zero-error points are 95% upper bounds."""
 import glob
 import os
 import sys
-import time
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+from scipy.stats import chi2
 
-RESULTS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                           "..", "..", "results")
-BER_FLOOR = 1e-14
-
-plt.rcParams.update({
-    "font.family": "sans-serif",
-    "font.size": 11,
-    "axes.spines.top": False,
-    "axes.spines.right": False,
-    "axes.grid": True,
-    "axes.grid.axis": "y",
-    "grid.alpha": 0.3,
-    "xtick.minor.visible": False,
-    "figure.dpi": 100,
-})
+RESULTS_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "results"))
+MODES = ("ber_swing", "ber_ctle")
+XLABEL = {"tx_swing": "TX swing (PMA setting)", "ctle_gain": "CTLE gain (PMA setting)"}
 
 
-def latest_npz(modes=("ber_swing", "ber_ctle")):
-    files = sorted(glob.glob(os.path.join(RESULTS_DIR, "sweep_*.npz")), reverse=True)
-    for f in files:
-        if str(np.load(f)["mode"]) in modes:
-            return f
-    sys.exit(f"no sweep results with mode in {modes} found in results/")
+def latest(mode):
+    files = sorted(glob.glob(os.path.join(RESULTS_DIR, f"{mode}_*.npz")))
+    return files[-1] if files else None
+
+
+def plot(path):
+    d = np.load(path)
+    mode = str(d["mode"])
+    if mode not in MODES:
+        sys.exit(f"{path} is mode={mode}, not a BER-vs-setting sweep")
+    x, n, k = d["param"], d["bits"].astype(float), d["errs"].astype(float)
+    hit, zero = (n > 0) & (k > 0), (n > 0) & (k == 0)
+    ber = np.where(hit, k / np.maximum(n, 1), np.nan)
+    lo = chi2.ppf(0.025, 2 * k[hit]) / 2 / n[hit]        # exact Poisson 95% interval
+    hi = chi2.ppf(0.975, 2 * k[hit] + 2) / 2 / n[hit]
+    ub = 3 / n[zero]
+
+    fig, ax = plt.subplots(figsize=(7, 4.6))
+    ax.semilogy(x, ber, "-", color="#257de0", lw=1.5, alpha=0.5)
+    ax.errorbar(x[hit], ber[hit], yerr=[ber[hit] - lo, hi - ber[hit]], fmt="o", ms=5, color="#257de0",
+                elinewidth=1, capsize=0, label="measured (95% CI)")
+    if zero.any():
+        ax.errorbar(x[zero], ub, yerr=0.6 * ub, uplims=True, fmt="v", ms=5, color="#666666",
+                    label="0 errors: 95% upper bound 3/N")
+    floor = np.nanmin(np.r_[lo, ub]) if (hit.any() or zero.any()) else 1e-12
+    ax.set_ylim(min(floor / 5, 1e-3), 1)
+    ax.set_xlabel(XLABEL.get(str(d["param_name"]), str(d["param_name"])))
+    ax.set_ylabel("Bit error rate")
+    ax.set_title(f"BER vs {d['param_name']}  ({np.median(n):.1e} bits/point)")
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.grid(axis="y", alpha=0.3)
+    ax.legend(frameon=False, fontsize=9)
+    fig.tight_layout()
+    out = os.path.splitext(path)[0] + ".png"
+    fig.savefig(out, dpi=200)
+    name = f"{os.path.basename(path)}: {d['param_name']}"
+    if zero.any():
+        print(f"{name} = {x[zero].tolist()}: 0 errors (BER < {ub.max():.1e}, 95% CL)")
+    if hit.any():
+        print(f"{name} = {x[np.nanargmin(ber)]}: lowest nonzero BER {np.nanmin(ber):.2e}")
+    print(f"saved {out}")
 
 
 def main():
-    path = sys.argv[1] if len(sys.argv) > 1 else latest_npz()
-    data = np.load(path)
-    mode = str(data["mode"])
-    if mode not in ("ber_swing", "ber_ctle"):
-        sys.exit(f"{path} is mode={mode}, not a BER sweep")
-    param = data["param"]
-    ber = np.maximum(data["ber"].astype(float), BER_FLOOR)
-    xlabel = "TX swing (Native PHY units)" if mode == "ber_swing" else "CTLE gain"
-
-    fig, ax = plt.subplots(figsize=(7, 5))
-    ax.semilogy(param, ber, "o-", color="#1565C0", linewidth=1.5, markersize=5)
-    ax.set_xlabel(xlabel)
-    ax.set_ylabel("Bit error rate")
-    ax.set_ylim(BER_FLOOR / 2, 1)
-    ax.set_title(f"BER waterfall — {mode}")
-    fig.tight_layout()
-
-    ts = time.strftime("%Y%m%d_%H%M%S")
-    out = os.path.join(RESULTS_DIR, f"ber_waterfall_{ts}.png")
-    fig.savefig(out, dpi=300)
-    print(f"saved {out}")
+    paths = sys.argv[1:] or [p for p in map(latest, MODES) if p]
+    if not paths:
+        sys.exit(f"no {' / '.join(MODES)} results in {RESULTS_DIR}")
+    for p in paths:
+        plot(p)
 
 
 if __name__ == "__main__":

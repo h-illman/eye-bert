@@ -26,12 +26,14 @@ jobs:
           cd software/python
           python sweep.py --mode ber_swing --sim --seed 7 --bits 2e8
           python sweep.py --mode ber_ctle  --sim --seed 7 --bits 2e8
-          python sweep.py --mode eye       --sim --seed 7
-      - name: Render plots
+          python sweep.py --mode eye       --sim --seed 7 --bits 1e9 --set tx_swing=24
+          python sweep.py --mode bathtub   --sim --seed 7 --bits 1e9 --set tx_swing=24
+      - name: Render plots and jitter decomposition
         run: |
           cd software/analysis
           python plot_ber.py
           python plot_eye.py
+          python jitter.py
       - uses: actions/upload-artifact@v4
         with:
           name: sim-plots
