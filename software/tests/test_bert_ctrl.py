@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -177,7 +178,10 @@ def test_serial_loopback_goes_through_the_attribute_mailbox():
 
 
 def test_bringup_script_passes_in_simulation():
-    r = subprocess.run([sys.executable, "bringup.py", "--sim", "--bits", "1e9"],
+    r = subprocess.run([sys.executable, "bringup.py", "--sim", "--bits", "1e9",
+                        "--toolkit-eye", "48mV", "0.42UI"],
                        cwd=os.path.join(HERE, "..", "python"), capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr
     assert r.stdout.count("PASS") == 7
+    with open(r.stdout.split("saved ")[-1].strip()) as f:
+        assert json.load(f)["toolkit_eye"] == {"height": "48mV", "width": "0.42UI"}

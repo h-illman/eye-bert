@@ -108,6 +108,9 @@ def main():
     ap.add_argument("--external", action="store_true", help="SMA loopback in place: skip internal loopback")
     ap.add_argument("--bits", type=float, default=1e10, help="bits for the clean-link window")
     ap.add_argument("--keep-going", action="store_true")
+    ap.add_argument("--toolkit-eye", nargs=2, metavar=("HEIGHT", "WIDTH"),
+                    help="eye height and width read from the Transceiver Toolkit, with units "
+                         "(e.g. 48mV 0.42UI); stored in the results file")
     args = ap.parse_args()
 
     backend = None
@@ -144,7 +147,10 @@ def main():
     os.makedirs(RESULTS_DIR, exist_ok=True)
     path = os.path.join(RESULTS_DIR, f"bringup_{time.strftime('%Y%m%d_%H%M%S')}.json")
     with open(path, "w") as f:
-        json.dump({"sim": args.sim, "external": args.external, "steps": log}, f, indent=1)
+        out = {"sim": args.sim, "external": args.external, "steps": log}
+        if args.toolkit_eye:
+            out["toolkit_eye"] = {"height": args.toolkit_eye[0], "width": args.toolkit_eye[1]}
+        json.dump(out, f, indent=1)
     print(f"saved {path}")
     return 1 if failed else 0
 

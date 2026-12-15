@@ -157,6 +157,10 @@ class BertCtrl:
 
     def _pma(self, name):
         addr, msb, lsb, signed = self.pma[name]
+        if addr is None and name.startswith("eye_"):
+            raise NotImplementedError(
+                "GTS has no documented software eye scan: read eye height and width from the "
+                "Transceiver Toolkit and pass them to bringup.py --toolkit-eye")
         if addr is None:
             raise NotImplementedError(
                 f"PMA attribute {name!r} has no reconfiguration address yet: fill PMA_GTS in "

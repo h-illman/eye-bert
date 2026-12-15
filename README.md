@@ -30,7 +30,8 @@ software testbed before the board enters the picture.
 RJ 0.0178 UI rms (truth 0.0179), DJ 0.0541 UI (truth 0.0540), TJ(1e-12)
 0.298 UI. Hardware results will replace these (see `docs/bringup_log.md`). The Agilex 5
 GTS transceiver documents no software eye scan, so on this board the eye and jitter fit
-stay simulation-only for now; the waterfall and TX equalization sweeps run on hardware.*
+stay simulation-only; on hardware the eye is reported as the Transceiver Toolkit's eye height
+and width. The waterfall and TX equalization sweeps run on hardware.*
 
 ---
 
@@ -105,7 +106,7 @@ A5ED013BB32AE4S) + **XTS-HSMC** SMA breakout. Quartus Pro + Buildroot Linux.
 | Phase 1: RTL + verification + sim-mode toolchain | ✅ v2 complete: parallel datapath, gated windows, jitter analysis (all TBs, 34 unit tests) |
 | Phase 2: transceiver bring-up | ⬜ Next, see [integration notes](docs/integration_notes.md) |
 | Phase 3: external SMA loopback | ⬜ |
-| Phase 4: hardware statistical eye and jitter | ⬜ |
+| Phase 4: hardware eye (toolkit height and width) | ⬜ |
 | Phase 5: measured results and writeup | ⬜ |
 
 ## Repository layout

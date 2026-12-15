@@ -61,7 +61,7 @@ Altera GTS Transceiver PHY User Guide 817660 v25.3.
 | 4 | If `link` fails: check `rx_is_lockedtodata`, then try `--external` with SMA cables | CDR locked, checker locked |
 | 5 | Connect SMA TX0 to RX0, `python3 bringup.py --external` | all PASS over the cable |
 | 6 | `python3 sweep.py --mode ber_swing --bits 1e10` | a waterfall against TX main tap |
-| 7 | Toolkit eye viewer on the same lane | eye height and width for the log |
+| 7 | Toolkit eye viewer on the same lane, then `python3 bringup.py --external --toolkit-eye <height> <width>` (with units, e.g. `48mV 0.42UI`) | eye height and width saved in the results file |
 
 `bringup.py` checks, in order: register access through the bridge, PLL lock,
 reconfiguration read and write of the TX main tap, lock on PRBS31 in internal serial
