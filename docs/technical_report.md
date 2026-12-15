@@ -1,9 +1,11 @@
 # Eyebert Technical Report
 
-*A complete account of the project: why it exists, the theory it rests on,
-how it is built, how it was verified, what failed along the way, and where it
-goes next. Written to be read front-to-back as the basis for future
-development.*
+*Why the project exists, the theory it rests on, how it is built and
+verified, what failed along the way, and where it goes next.*
+
+Describes register map v2 (`docs/register_map.md`). `docs/deviations.md`
+lists changes from the original plan. Nothing in this report has run on
+hardware yet; every result is from simulation.
 
 ---
 
@@ -11,116 +13,78 @@ development.*
 
 ### 1.1 The problem space
 
-Every multi-gigabit serial link — PCIe, Ethernet, USB, the SerDes lanes
-between an FPGA and anything else — degrades the signal between transmitter
-and receiver. Board traces attenuate high frequencies, connectors reflect,
-crosstalk injects noise. The fundamental question of link validation is:
-*at this operating point, how often does a transmitted bit arrive wrong?*
-That quantity is the **bit error rate (BER)**, and the instrument that
-measures it is a **BERT** (bit error rate tester).
+Every multi-gigabit serial link degrades the signal between transmitter and
+receiver: traces attenuate, connectors reflect, crosstalk adds noise. Link
+validation asks how often a bit arrives wrong at a given operating point:
+the **bit error rate (BER)**, measured by a **BERT**.
 
-A BERT does three things: generate a known pseudo-random pattern, compare
-the received stream against a locally regenerated copy of that pattern, and
-count disagreements. Layered on top, two standard analyses characterize a
-link: the **BER waterfall** (BER versus one swept parameter — TX swing,
-equalizer gain, channel loss) and the **eye diagram** (a 2D histogram of the
-received signal versus sampling phase and decision threshold, whose open
-center area directly predicts link margin).
+A BERT generates a known pseudo-random pattern, compares the received stream
+against a locally regenerated copy, and counts disagreements. Two standard
+analyses sit on top: the **BER waterfall** (BER versus one swept parameter
+such as TX swing or equalizer gain) and the **eye** (BER versus sampling
+phase and decision threshold), from which the **bathtub** and jitter
+decomposition follow.
 
 ### 1.2 The gap
 
-The existing options are all closed:
-
 | Option | Cost | Scriptable | Readable | Runs without hardware |
 |---|---|---|---|---|
-| Bench BERT (Keysight/Anritsu) | $50k–$500k | partially (SCPI) | no | no |
-| Intel Transceiver Toolkit | free w/ Quartus | TCL, awkward | no | no |
-| Xilinx IBERT | free w/ Vivado | TCL, awkward | no | no |
+| Bench BERT (Keysight/Anritsu) | $50k to $500k | partially (SCPI) | no | no |
+| Intel Transceiver Toolkit | free with Quartus | TCL, awkward | no | no |
+| Xilinx IBERT | free with Vivado | TCL, awkward | no | no |
 | **Eyebert** | board cost | Python-native | full RTL + docs | **yes (sim mode)** |
 
-The vendor toolkits work, but they are black boxes. An engineer cannot read
-the lock algorithm, cannot extend the register map, cannot put a sweep into
-a CI pipeline without fighting a GUI, and a student cannot learn from them at
-all. Nothing in the open-source world offers a complete, documented,
-verified BERT stack — RTL through plots.
-
-Eyebert's positioning is therefore twofold:
-
-1. **A working tool** for anyone with an Agilex 5 board (and, by porting the
-   PHY wrapper, any FPGA with transceivers): scriptable BER sweeps and eye
-   capture driven from Python on the embedded Linux core.
-2. **A reference and learning vehicle** for everyone else: the simulation
-   backend lets the entire toolchain — register accesses, sweep logic,
-   statistics, plotting — run on a laptop, and the RTL plus this report
-   explain how a real BERT works inside.
+The vendor toolkits work but are black boxes that are hard to extend or put
+in CI. Eyebert aims to be a working tool for Agilex 5 boards (scriptable BER
+sweeps, statistical eye and jitter extrapolation from Python on the HPS;
+other FPGAs by porting the PHY wrapper) and a readable reference whose whole
+software stack runs on a laptop in sim mode.
 
 ### 1.3 Design philosophy
 
-Three principles shaped every decision:
-
-- **Verification before silicon.** Every module has a self-checking
-  testbench; the full hierarchy has a system-level testbench with a
-  behavioral PHY. Nothing waits for hardware to be tested except the
-  analog transceiver itself.
-- **No vendor lock below the PHY.** The Native PHY IP and Reconfiguration
-  Controller are the only Intel-specific pieces, isolated behind black-box
-  wrappers. Everything else is portable SystemVerilog and stdlib-plus-numpy
-  Python.
-- **Honesty about status.** Simulated results are labeled simulated. The
-  bring-up log records what has actually been measured. A portfolio project
-  that overclaims is worse than one that under-delivers.
+- **Verification before silicon.** Self-checking testbenches per module and
+  a system testbench with a behavioral PHY across all three clock domains.
+- **No vendor lock below the PHY.** The transceiver PHY IP is the only
+  Intel-specific piece, behind a black-box wrapper. PMA attribute addresses
+  live in a software table, not in RTL.
+- **Honesty about status.** Simulated results are labeled simulated; the
+  bring-up log records what has actually been measured.
 
 ---
 
 ## 2. Background Theory
 
-### 2.1 PRBS sequences and why they work
+### 2.1 PRBS sequences
 
-A pseudo-random binary sequence is generated by a linear feedback shift
-register (LFSR). For a *primitive* polynomial of degree N, the LFSR cycles
-through every nonzero state exactly once — a maximal-length sequence
-(m-sequence) of period 2ᴺ−1. Eyebert implements the three ITU-T O.150
-standard patterns:
+A maximal-length LFSR of degree N with a primitive polynomial cycles through
+every nonzero state once, giving period 2ᴺ-1. Eyebert uses the ITU-T O.150
+polynomials:
 
-| Pattern | Polynomial | Period | Longest run of identical bits |
+| Pattern | Polynomial | Period | Longest run |
 |---|---|---|---|
 | PRBS-7 | x⁷ + x⁶ + 1 | 127 | 7 |
 | PRBS-15 | x¹⁵ + x¹⁴ + 1 | 32,767 | 15 |
 | PRBS-31 | x³¹ + x²⁸ + 1 | ~2.15 × 10⁹ | 31 |
 
-PRBS-31 is the workhorse for stress testing: its long runs of consecutive
-identical digits starve the receiver's clock-data recovery (CDR) of
-transitions and exercise baseline wander, making it the closest standard
-pattern to worst-case real traffic. PRBS-7 is the bring-up pattern: short
-period means easy debugging on a scope or in Signal Tap.
+PRBS-31 is the stress pattern (long runs starve the CDR and exercise
+baseline wander); PRBS-7 is the bring-up pattern. The generator uses
+**Galois form**, where every feedback XOR is two-input.
 
-**Galois vs Fibonacci form.** The same polynomial can be implemented two
-ways. *Fibonacci* (external feedback) XORs several tap bits to produce the
-new input bit — a multi-input XOR in the feedback path. *Galois* (internal
-feedback) XORs the output bit into multiple state positions — every XOR is
-two-input, giving a shorter critical path at high clock rates. The generator
-(`prbs_gen.sv`) uses Galois form: on each shift, if the out-going MSB is 1,
-the polynomial mask is XORed into the shifted state.
+**The recurrence property.** Every sequence from p(x) = xᴺ + xᴹ + 1
+satisfies
 
-**The recurrence property.** Regardless of implementation form, every
-sequence produced by polynomial p(x) = xᴺ + xᴹ + 1 satisfies the linear
-recurrence
+> b[n] = b[n-(N-M)] ⊕ b[n-N]
 
-> b[n] = b[n−(N−M)] ⊕ b[n−N]
+so a receiver that knows the last N received bits can predict the next one
+without knowing the transmitter's phase. The checker (§4.2) is built on this.
 
-This single fact is the foundation of the checker design (§4.2): a receiver
-that knows only the last N received bits can predict the next one, with no
-knowledge of the transmitter's phase or internal state.
+### 2.2 BER statistics
 
-### 2.2 BER statistics: how long must you measure?
+Errors at a stable operating point are well modeled as Poisson. With T bits
+observed and true BER p, the expected count is λ = pT.
 
-Bit errors at a stable operating point are well modeled as a Poisson
-process. If the true BER is p and you observe T bits, the expected error
-count is λ = pT. Two consequences matter operationally:
-
-**Confidence with zero errors.** Observing zero errors in T bits does *not*
-prove BER = 0. At 95% confidence, zero observed errors bounds the true BER
-below 3/T (since P(0 errors | λ=3) ≈ e⁻³ ≈ 5%). So:
+**Zero errors.** Zero errors in T bits bounds BER below 3/T at 95%
+confidence (P(0 | λ=3) ≈ e⁻³ ≈ 5%):
 
 | Claim | Bits required (95% CL, 0 errors) | Time at 10 Gbps |
 |---|---|---|
@@ -128,57 +92,65 @@ below 3/T (since P(0 errors | λ=3) ≈ e⁻³ ≈ 5%). So:
 | BER < 10⁻¹² | 3 × 10¹² | 5 min |
 | BER < 10⁻¹⁵ | 3 × 10¹⁵ | 3.5 days |
 
-This is why the counters are **64 bits** (a 32-bit bit counter wraps in
-0.43 s at 10 Gbps; 64 bits lasts 58 years) and why `dwell` and
-`bits_per_point` are first-class parameters rather than hard-coded.
+Hence 64-bit counters, and a window length (`DWELL`) that is a register.
+Plots show exact Poisson 95% intervals and plot zero-error points as 3/N
+upper bounds.
 
-**Relative error with few counts.** The standard deviation of a Poisson
-count is √λ, so measuring BER to ±10% requires λ ≈ 100 errors at the point —
-another knob the sweep scripts expose.
+A Poisson count has standard deviation √λ, so ±10% BER needs about 100
+errors at the point.
 
-### 2.3 The eye diagram
+### 2.3 The statistical eye
 
-Conceptually, overlay every received unit interval (UI) on top of one
-another, triggered by the recovered clock. Clean bits trace two rails and
-sharp crossings; jitter smears the crossings horizontally and noise smears
-the rails vertically. The empty region in the middle — the *eye opening* —
-is where a sampling point can sit and still decide every bit correctly.
-**Eye width** (UI fraction) is the horizontal margin against jitter;
-**eye height** (voltage fraction) is the vertical margin against noise.
+The eye is the region of (sampling phase, decision threshold) where bits
+are decided correctly. Moving an offset sampler and counting the ones it
+sees (Eyebert's v1 design) reads about 50% everywhere on random data and
+shows no eye. What works is BER versus sampler offset: at each (phase,
+threshold) point, compare the sampler's decisions with the known pattern for
+a fixed number of bits. BER is near zero inside the eye and rises toward 0.5
+at the edges; constant-BER contours give eye width and height at that BER. A
+phase-only scan at zero threshold offset is the **bathtub**.
 
-A hardware BERT cannot capture an analog overlay; it rasterizes instead.
-The receiver's **phase interpolator** moves the sampling instant in fine
-steps across the UI; an offset DAC moves the **decision threshold** across
-the voltage range. At each (phase, voltage) point the hardware counts hits
-for a fixed dwell, building a 2D histogram — exactly what `eye_sampler.sv`
-accumulates in BRAM and `plot_eye.py` renders. The analysis script then
-finds the maximal contiguous low-density rectangle and reports it as the
-measured eye opening.
+### 2.4 Jitter extrapolation (dual-Dirac)
 
-### 2.4 Clock domain crossing
+Measuring BER down to 10⁻¹² at every point takes minutes per point, so the
+bathtub tails are extrapolated. The dual-Dirac model treats jitter as two
+Diracs (deterministic jitter, DJ) convolved with a Gaussian (random jitter,
+RJ). In each tail
 
-The design spans two unrelated clocks: the 100 MHz HPS clock (AXI registers)
-and the transceiver recovered clock (all measurement logic). Signals
-crossing between them risk **metastability** — a flip-flop sampling a
-changing input can hover between logic levels. Three patterns are used,
-matched to signal type:
+> BER(t) = ρ_eff · Q_f(|t - μ| / σ)
 
-- **Single-bit, level-type** (enables, status flags): a 2-flop synchronizer.
-  The first flop may go metastable; it has a full clock period to resolve
-  before the second flop samples it. MTBF at these rates is astronomically
-  long.
-- **Multi-bit, quasi-static** (PRBS mode, sweep geometry, dwell): per-bit
-  2FF is only safe because software guarantees the values change while the
-  consuming logic is disabled — no consumer ever samples a bus
-  mid-transition. This contract is documented and enforced by the software
-  layer.
-- **Multi-bit, free-running** (the 64-bit counters): per-bit 2FF would
-  *tear* — different bits captured from different update cycles. The fix is
-  a **req/ack toggle handshake**: a request toggle crosses into the counter
-  domain, the counters are latched into snapshot registers, an acknowledge
-  toggle crosses back, and only then does the HPS side capture the snapshot.
-  The data wires need no synchronizers at all: the protocol guarantees they
-  are stable whenever they are sampled.
+where Q_f is the Gaussian tail function. ρ_eff = 0.25: the PRBS transition
+density is 0.5 and each Dirac carries half of the transitions. Mapping BER to
+Q = √2 · erfcinv(2·BER/ρ_eff) turns each tail into a straight line; a
+weighted linear fit gives σ (RJ) and μ (Dirac position, Q = 0). Then
+
+DJ = 1 UI - (μ_R - μ_L), TJ(BER) = DJ + Q(BER) · (σ_L + σ_R) and eye
+width = 1 UI - TJ.
+
+With ρ_eff = 0.25, Q(10⁻¹²) = 6.84, so TJ(10⁻¹²) = DJ + 13.68 RJ.
+`jitter.py` also prints the FC-MJSQ convention (ρ_eff = 1, DJ + 14.07 RJ),
+which is more conservative. All such numbers are extrapolations, not
+measurements at 10⁻¹².
+
+### 2.5 Clock domain crossing
+
+The design spans three unrelated clocks: `hps_clk` (CSR, reconfiguration),
+`xcvr_tx_clk` (generator) and `xcvr_rx_clk` (checker). Signals crossing
+between them risk metastability. Four patterns are used:
+
+- **Quasi-static levels** (enables, PRBS mode, dwell, hold): 2FF
+  synchronizer. Multi-bit values are safe only because software changes them
+  while the consumer is idle.
+- **Events** (`cnt_rst`, `meas_start`): toggle crossing. A one-cycle pulse
+  in a faster clock can fall between edges of the slower one, which was a
+  latent bug in v1. The source flips a level; the destination syncs it and
+  edge-detects.
+- **Free-running multi-bit values** (64-bit counters): per-bit 2FF would
+  tear. A req/ack toggle handshake latches a snapshot on the far side and
+  captures it only after the acknowledge returns, when it is stable by
+  construction.
+- **Busy flags** are set in `hps_clk` by the CSR write that starts the
+  operation, so a `STATUS` poll after the write never sees a stale idle.
 
 ---
 
@@ -188,134 +160,139 @@ matched to signal type:
 HPS (Linux, Cortex-A55/A76)
   └─ Python: bert_ctrl.py → /dev/mem mmap @ 0xFF200000
        └─ lightweight HPS-to-FPGA bridge (AXI4-Lite)
-            ▼                              hps_clk (100 MHz)
-       ┌─────────────┐
-       │  axi_csr.sv │   13 registers — docs/register_map.md
-       └──────┬──────┘
-              │  2FF sync (config →) · toggle handshake (← counters)
-══════════════╪══════════════ clock domain boundary ══════════════
-              │                       xcvr_rx_clk (recovered)
-   ┌──────────┼──────────────┬─────────────────┐
-   ▼          ▼              ▼                 │
-┌─────────┐ ┌─────────────┐ ┌──────────────┐   │
-│prbs_gen │ │ ber_counter │ │ eye_sampler  │   │
-│ Galois  │ │ self-sync   │ │ 4096×32 BRAM │   │
-│ LFSR ×3 │ │ + LOL       │ │ raster FSM   │   │
-└────┬────┘ └──────▲──────┘ └──────▲───────┘   │
-     │tx_bit       │rx_bit         │rx_bit     │
-     ▼             └───────┬───────┘           │
-┌──────────────────────────────────────────────┴───┐
-│   Native PHY IP (black-box → Quartus IP)         │◄── Reconfig
-│   serializer · TX FFE · CDR · CTLE · DFE · PI    │    Controller
-└───┬───────────────────────────────────▲──────────┘
-    │ tx_serial_p/n          rx_serial_p/n
-    ▼                                   │
-   SMA ───────[loopback cable]──────────┘
-          XTS-HSMC breakout card
+            ▼                                     hps_clk
+     ┌─────────────┐  16 registers, docs/register_map.md
+     │  axi_csr.sv │──── reconfig Avalon-MM master ───────────────┐
+     └──────┬──────┘                                              │
+            │ 2FF levels · toggle events · req/ack snapshot       │
+════════════╪═══════════════ clock domain boundaries ═════════════╪═══
+  xcvr_tx_clk   │          xcvr_rx_clk                            │
+  ┌──────────┐  │  ┌─────────────┐   err_pop   ┌────────────┐     │
+  │ prbs_gen │  │  │ ber_counter │────────────►│ ber_window │     │
+  │ Galois×3 │  │  │ self-sync,  │◄──lol_hold──│ gated      │     │
+  │ W/clock  │  │  │ LOL, bursts │             │ dwell×W    │     │
+  └────┬─────┘  │  └──────▲──────┘             └────────────┘     │
+       │ tx_data[W-1:0]   │ rx_data[W-1:0]                        │
+       ▼                  │                                       │
+  ┌───────────────────────┴───────────────────────────────┐       │
+  │ GTS transceiver PHY IP (black box → Quartus IP)       │◄──────┘
+  │ serializer · TX FFE · CDR · CTLE · DFE · reconfig     │
+  └───┬───────────────────────────────────────────▲───────┘
+      │ tx_serial_p/n               rx_serial_p/n │
+      ▼                                           │
+     SMA ──────────[loopback cable]───────────────┘
+              XTS-HSMC breakout card
 ```
 
-Division of labor: **RTL owns time** (bit-exact counting, dwell timing,
-raster sequencing — things software cannot do at line rate), **software owns
-policy** (which points to sweep, when to reset, where to put the sampling
-point via the Reconfiguration Controller, statistics and rendering). The
-register map is the entire contract between them.
+**RTL owns time**: bit-exact counting, exact window length, lock and loss
+of lock. **Software owns policy**: which points to sweep, PMA settings
+through the reconfiguration window, statistics, fitting and plotting. The
+register map is the contract.
 
 ---
 
 ## 4. Module Design and Key Decisions
 
-### 4.1 prbs_gen — three LFSRs, one mux
+### 4.1 prbs_gen: three LFSRs, W bits per clock
 
-Three independent Galois LFSRs (7/15/31 bits) run continuously; `mode`
-selects which one drives the output. Costing ~53 flops total, this is
-cheaper and cleaner than one reconfigurable LFSR with muxed tap positions,
-and it means mode switches take effect in one cycle with all sequences
-already warm. Seeds reset to 1 (an all-zero Galois state is a lockup state
-that never escapes).
+`prbs_gen #(W)` holds three Galois LFSRs (7/15/31 bits); `mode` selects the
+output. Each clock advances every LFSR W steps; the loop is written serially
+(bit 0 first in time) and synthesis flattens it into the matrix-power XOR
+network. Seeds reset to 1, since the all-zero state never escapes. The
+generator runs on `xcvr_tx_clk` with its own reset synchronizer and 2FF sync
+of `bert_en` and `prbs_mode`.
 
-### 4.2 ber_counter — the self-synchronization story
+### 4.2 ber_counter: the self-synchronization story
 
-This module went through the project's one major redesign, and the failure
-is instructive.
+**v1, slip alignment.** The first checker held its reference LFSR one cycle
+per mismatch until 64 consecutive matches. Module tests passed because
+generator and checker were reset together. The system testbench's
+loss-of-lock-then-recover scenario showed lock dropping and never returning:
+slipping only converges when the reference leads the received stream, and
+after a long corruption event it lags and must slip through the rest of the
+2³¹-1 sequence.
 
-**Version 1 (slip alignment).** The checker instantiated its own copy of
-`prbs_gen` and, while hunting, *held* the local LFSR one cycle on each
-mismatch — sliding the reference one bit later per slip until 64 consecutive
-matches. Module-level tests passed: with generator and checker reset
-together, alignment is immediate.
+**Self-synchronizing checker (current).** History plus the incoming word
+predicts every bit via the recurrence (§2.1). After `LOCK_THRESH = 64`
+matched bits, rounded up to whole words, `aligned` asserts. Once locked the
+history free-runs on its own predictions, so channel errors cannot poison
+the reference. Measured lock time in `tb_stress` from eight bit phases, all
+three modes: W=1 in 64 to 95 cycles (64 matches plus up to N bits to fill
+the history), W=32 in 3 cycles.
 
-**The failure.** The system-level testbench (`tb_bert_top`) runs the real
-topology — PRBS through a 30-bit serial loopback delay — and includes a
-loss-of-lock-then-recover scenario. Result: lock was lost correctly, but
-**relock never happened**. Root cause: slipping moves the reference in one
-direction only. It converges when the reference *leads* the received stream
-(the normal cold-start case, where loopback latency puts rx behind), but
-after a long corruption event the reference has been held for thousands of
-cycles and now *lags* — and the only way forward is to slip through the
-entire remaining 2³¹−1 sequence. At 10 Gbps that is about half a second of
-dead time in the best case and a simulation eternity; it is simply the wrong
-algorithm.
+v2 additions:
 
-**Version 2 (self-synchronizing).** The shipped design exploits the
-recurrence property (§2.1): a 31-bit history register shifts in received
-bits, and the recurrence b[n] = b[n−(N−M)] ⊕ b[n−N] predicts each next bit
-from history alone. Sixty-four consecutive correct predictions ⇒ lock, from
-**any** phase, in N + 64 bits — measured at 65 cycles in `tb_stress`, every
-time, regardless of how the streams got misaligned. Once locked, the history
-register free-runs on its own predictions so that channel errors cannot
-poison the reference. This is how commercial BERT receivers work, and the
-project now demonstrates *why*.
+- **Parallel datapath.** All W bits of a word are predicted in one cycle;
+  when locked, later bits in the word chain on predictions, never on
+  received bits.
+- **Dead-link guard.** An all-zero history satisfies every recurrence, so a
+  stuck-low link would otherwise lock and read error-free. All-zero history
+  blocks lock.
+- **err_pop and bursts.** The mismatch word feeds a log2(W)-deep tree of an
+  associative merge over segment summaries (length, error count, leading
+  run, trailing run, longest run). It yields `err_pop` (errors per word) and
+  carries error runs across word boundaries into `max_burst`.
+- **Pipeline.** Word at t, `cnt_valid` and `err_pop` at t+2, counters at t+3.
+- **Loss of lock.** Leaky bucket +4 per error, -1 per clean bit, threshold
+  96, updated per word. Sustained error density above 20% crosses it.
+- **lol_hold.** Clears the bucket and holds lock. Because a locked reference
+  does not depend on received bits, BER near 0.5 at the eye edge is counted
+  correctly instead of forcing a relock from bad data.
 
-**Loss of lock** uses a leaky bucket: +4 per error, −1 per clean bit,
-threshold 96. Sustained error density above ~25% (unplugged cable, wrong
-data rate) crosses the threshold in tens of bits and drops back to hunt;
-isolated errors and short bursts decay harmlessly (an 8-bit burst adds 32 —
-well under threshold). Verified end-to-end: corrupt → lock drop in 26 bits →
-clean → relock in 65.
+### 4.3 ber_window: gated measurement
 
-### 4.3 eye_sampler — counter-driven raster, software-driven physics
+`ber_window #(W)` is the primitive every sweep uses. `CTRL.meas_start`
+opens a window of exactly `max(dwell_words, 1)` counted words, i.e.
+`dwell_words × W` bits (`DWELL` reset 31250, 10⁶ bits at W=32). It sums
+`err_pop`, asserts `lol_hold` for its whole duration, and reports invalid
+if the checker is not locked at start or `bert_en` drops. Software can also
+hold lock between windows with `CTRL.hold_lock`, which the eye and bathtub
+sweeps set while they move the sampler.
 
-A five-state FSM (IDLE → DWELL → RD → WR → STEP) walks the
-`phase_steps × volt_bins` raster, accumulating the count of sampled ones per
-dwell window and read-modify-writing it into a 4096 × 32-bit true-dual-port
-BRAM (port A: sweep RMW; port B: HPS readback). The RTL deliberately does
-*not* touch the analog sampling point — moving the phase interpolator and
-threshold DAC requires walking the transceiver's reconfiguration address
-map, which is policy, is vendor-specific, and runs at human timescales:
-exactly the kind of work that belongs in Python via the Reconfiguration
-Controller. Holding `eye_en` high re-rasters continuously, deepening the
-histogram for better statistics.
+### 4.4 axi_csr: AXI4-Lite slave
 
-### 4.4 axi_csr — a real AXI4-Lite slave
+Write address and data accepted in either order, byte strobes, single-cycle
+W1P pulses (read back 0), `0xDEADBEEF` on unmapped reads, `INFO` with
+`dp_width` and `version = 2`, no combinational valid-to-ready path.
 
-Independent write-address/write-data acceptance (a master may present them
-in either order), registered one-cycle-pulse semantics for `cnt_rst` and
-`snap`, byte-strobe support via read-modify-write merging, sentinel
-`0xDEADBEEF` on unmapped reads, and no combinational paths between any
-ready and valid. The testbench covers strobes, pulse registers, back-to-back
-transactions, and reset values.
+### 4.5 bert_top: CDC and the reconfiguration window
 
-### 4.5 bert_top — where CDC lives
+All synchronizers are inline in the top level: per-domain reset
+synchronizers, 2FF for levels, toggles for events, req/ack for the counter
+snapshot and the window result, busy flags set by the CSR write.
 
-All synchronizers are inline in the top level, in one place, reviewable at a
-glance: 2FF for config and status levels, edge-detected pulse transfer for
-`cnt_rst`, the toggle-handshake snapshot for counters, and an
-async-assert/sync-deassert reset synchronizer into the recovered clock
-domain. The Native PHY and Reconfiguration Controller appear as black-box
-wrappers (`ip_stubs.sv` for synthesis elaboration, `phy_bfm.sv` behavioral
-models for simulation) so the design compiles and simulates with no vendor
-IP present.
+The reconfiguration window is a thin Avalon-MM master on `hps_clk` (also
+`reconfig_clk`): one access per `XCVR_CMD` write, held until `waitrequest`
+drops, read data latched into `XCVR_RDATA`, `xcvr_busy` high meanwhile. The
+port is `RCFG_AW = 18` bits wide. There is no separate reconfiguration
+controller module.
 
-### 4.6 The software stack
+The PHY is a black box (`ip_stubs.sv` for elaboration, `rtl/tb/phy_bfm.sv`
+for simulation), so no vendor IP is needed to compile or simulate.
 
-`csr_map.py` is the single source of truth for offsets and fields — a flat
-dictionary mirroring `docs/register_map.md`. `bert_ctrl.py` wraps it in a
-context-managed class over a pluggable backend: `DevMem` (mmap of
-`/dev/mem`, the real hardware path — no kernel driver needed) or `SimMem`
-(§5.3). `sweep.py` orchestrates the three measurement campaigns and saves
-compressed `.npz`; the analysis scripts render 300 DPI figures with the eye
-script additionally extracting the maximal open rectangle. Dependencies are
-deliberately minimal: stdlib + numpy + matplotlib + scipy.
+### 4.6 Software stack
+
+- **`csr_map.py`** mirrors `docs/register_map.md` and holds the PMA tables:
+  `PMA_GTS` (hardware, every address `None` until filled from the Agilex 5
+  GTS PHY user guide at bring-up) plus `PHASE_STEPS_PER_UI` and
+  `VOLT_STEPS_PER_FS`. `BertCtrl` refuses to touch an unmapped attribute.
+- **`bert_ctrl.py`**: `BertCtrl` over a pluggable backend, `DevMem` (32-bit
+  `/dev/mem` mmap) or `SimMem`. It checks `INFO.version == 2` and reads W
+  from `INFO.dp_width`. `measure()` splits windows longer than 2³²-1 words;
+  `hold_lock()` is a context manager; `set_pma()`/`get_pma()` do
+  read-modify-write through the reconfiguration window. The v1 `DevMem`
+  forwarded to a nonexistent `self._be` and could never have worked on
+  hardware; it is fixed.
+- **`sweep.py`**: modes `ber_swing`, `ber_ctle`, `eye`, `bathtub`. One gated
+  window per point, one relock-and-retry on an invalid window (then saved as
+  `bits = 0`). Results go to `.npz` with PMA settings and, in sim, model truth.
+- **`analysis/`**: `plot_ber.py` (waterfall with Poisson intervals),
+  `plot_eye.py` (statistical eye, BER contours, width/height at a BER),
+  `jitter.py` (dual-Dirac fit, §2.4). `jitter.py` excludes points near a
+  measured floor and warns on a floor inside the eye, chi²/dof > 3, fewer
+  than 5 fit points per edge, or more than 6 decades of extrapolation.
+
+Dependencies: stdlib, numpy, scipy, matplotlib.
 
 ---
 
@@ -323,85 +300,103 @@ deliberately minimal: stdlib + numpy + matplotlib + scipy.
 
 ### 5.1 Methodology
 
-Layered, all self-checking (`$error`/`$fatal`), all run by `make -C sim all`
-and by CI on every push:
+All benches are self-checking (`$error`/`$fatal`) and run under Icarus
+Verilog by `make -C sim all`; `make -C sim lint` elaborates the synthesis
+hierarchy with the IP stubs. CI runs both plus pytest and the sim sweeps on
+every push.
 
 | Level | Testbench | What it proves |
 |---|---|---|
-| Unit | `tb_prbs_gen` | 98,304 bits match independent golden models, all 3 polynomials |
-| Unit | `tb_ber_counter` | lock; 10⁶ clean bits, 0 errors; exact counts on injected errors (3 singles → err=3/burst=1; 8-burst → err=11/burst=8) |
-| Unit | `tb_eye_sampler` | 4×4 raster, dwell 16, all bins populated, busy semantics |
-| Unit | `tb_axi_csr` | reset values, RMW fields, pulse regs, byte strobes, 8× back-to-back, unmapped sentinel |
-| Stress | `tb_stress` | PRBS7 period exactly 127; lock from arbitrary phase in 65 cycles; mode-switch relock; cnt_rst atomicity with lock held; counter preservation across en toggle; LOL after 26 corrupt bits → relock in 65; dwell=1; histogram accumulation across sweeps |
-| System | `tb_bert_top` | AXI master → CSR → CDC → PRBS → 30-bit serial loopback → checker → snapshot handshake; exact 5-error count through the full stack; LOL/relock through the CSR; eye sweep configured and read back entirely over AXI |
-| Software | `pytest` ×8 | field math, no field overlap, RMW isolation, snapshot gating (raw reads frozen between snapshots), monotonic counters, BER-vs-swing monotonicity, eye shape and crossing-vs-center contrast |
-| E2E | CI sim sweeps | all three sweep modes + both plot scripts, artifacts uploaded |
+| Unit | `tb_prbs_gen` (W=1,8,32,64) | 98,304 bits per width match a golden serial model, all 3 polynomials, random stalls |
+| Unit | `tb_ber_counter` (W=1,32) | lock through a 37-bit loopback; 10⁶ clean bits, 0 errors; exact counts and `max_burst` for single, mid-word, word-straddling and multi-word bursts; 50% errors under `lol_hold` counted exactly; LOL after hold release; relock; all-zero link never locks |
+| Unit | `tb_ber_window` | exact word and error counts, start while busy ignored, invalid on no lock or `en` drop, result held |
+| Stress | `tb_stress` (W=1,32) | PRBS7 period 127; lock from 8 bit phases in all modes; mode-switch relock; atomic `cnt_rst`; counters kept across `en` toggle; LOL under full corruption and relock; window counts clean, 5/5 injected, and ~50% eye-edge errors with lock held; start while unlocked flagged invalid; counter invariant checked every cycle |
+| Unit | `tb_axi_csr` | reset values and `INFO`, CTRL fields, five W1P pulses, byte strobes, 8 back-to-back pairs, unmapped sentinel |
+| System | `tb_bert_top` | AXI → CSR → three clock domains → PHY model with 45-bit loop delay (not a multiple of W) → checker → window and snapshot; busy visible right after the write; `cnt_rst` as toggle; 6 injected errors counted by window and running counters, burst across a word boundary; 50% corruption inside a window; LOL and relock; `hold_lock`; invalid window with checker off; PRBS7; reconfiguration write and read-back with waitstates |
+| Software | `pytest` (34 tests) | field map, version check, exact window bits including split windows, invalid handling, PMA read-modify-write, jitter fit against known truth and its warnings |
+| E2E | CI sim sweeps | all four sweep modes, both plot scripts and `jitter.py` |
 
-### 5.2 Bugs found by the process (kept, deliberately, in this report)
+All pass, and lint passes.
 
-1. **Testbench stimulus race.** Driving `en` with a blocking assignment at
-   `posedge` let different module instances sample different values on the
-   same edge — the TB generator ran one bit ahead of the checker reference.
-   Symptom: PRBS golden mismatch at bit 5; later, an alignment hang. Fix:
-   all stimulus drives on `negedge`. Lesson: TB races produce exactly the
-   phase offsets that expose checker weaknesses — which led directly to…
+### 5.2 Bugs found by the process
+
+1. **Testbench stimulus race.** Blocking drives at `posedge` let instances
+   sample different values on one edge. Stimulus now drives on `negedge`.
 2. **Slip alignment cannot recover.** Found only at system level (§4.2).
-   The module-level test was green; the topology test was not. This is the
-   project's strongest argument for integration testing.
-3. **Counter tearing across CDC.** The original design 2FF-synced the
-   free-running 64-bit counters — a latent tear documented as a "read twice"
-   caveat. Replaced with the snapshot handshake; the pytest suite now
-   verifies raw counter reads are frozen between snapshots.
-4. **Plot script grabbed the wrong file.** `plot_ber.py` loaded the newest
-   `.npz` regardless of mode and died on an eye capture. Both scripts now
-   select the newest file *of the matching mode*.
+3. **Counter tearing across CDC.** Early v1 2FF-synced the free-running
+   counters; replaced with the snapshot handshake.
+4. **Plot script grabbed the wrong file.** Now picks the newest file of the
+   matching mode.
+
+Fixed in v2:
+
+5. **Pulse CDC.** v1 2FF-synced one-cycle `cnt_rst` into the recovered
+   clock, which can miss it. Now a toggle.
+6. **Read-after-write race.** v1 `eye_busy` was synced back from the
+   recovered-clock domain, so a `STATUS` read right after a start could see
+   idle. All busy flags are now set by the write.
+7. **Dead link reads as locked.** All zeros satisfy every recurrence; now
+   guarded.
+8. **Eye that could not show an eye.** The v1 eye module counted ones at an
+   offset sampler (§2.3). Replaced by the statistical eye.
+9. **Broken `DevMem`.** The v1 hardware backend called a nonexistent
+   attribute. Fixed and covered by tests.
 
 ### 5.3 The simulation backend
 
-`sim_backend.py` models the register map and a lossy channel: BER improves
-exponentially with TX swing, the CTLE response is a bathtub with an optimum
-near mid-range, error counts are Poisson draws against wall-clock-scaled bit
-counts, and the synthetic eye histogram's jitter and noise widths track the
-same channel quality. It is honest about what it is — a behavioral model for
-software development, teaching, and CI — and it means a contributor can
-exercise every line of the Python stack, and a student can produce a
-physically sensible BER waterfall, on any laptop in under a minute.
+`sim_backend.py` is a register-accurate model of the v2 map (including the
+reconfiguration window with `PMA_SIM` addresses) over a behavioral lossy
+channel. TX swing, emphasis, CTLE and VGA set residual ISI, noise and
+amplitude; BER at a sampling offset follows the dual-Dirac plus Gaussian
+model with transition density 0.5; window errors are binomial over
+`dwell × W` bits. It is for software development, teaching and CI, not a
+model of the RTL; the two meet at the register map. Running counters advance with wall-clock time
+from their own random stream, so gated windows (every sweep point) repeat exactly for a given seed.
 
-### 5.4 Results gallery (simulation mode, labeled as such)
+### 5.4 Results (simulation, seed 7, `tx_swing = 24` for eye and bathtub)
 
-- `docs/img/ber_waterfall_sim.png` — CTLE bathtub: BER minimum ~7 × 10⁻⁸
-  near gain 10–14, rising four decades toward either extreme.
-- `docs/img/eye_diagram_sim.png` — inferno heatmap with the extracted
-  opening rectangle overlaid; width/height reported in the title.
+| Quantity | Fit | Model truth |
+|---|---|---|
+| RJ | 0.0178 UI rms | 0.0179 |
+| DJ (dual-Dirac) | 0.0541 UI | 0.0540 |
+| TJ(10⁻¹²) | 0.298 UI | |
+| Eye width at 10⁻¹² | 0.702 UI | |
+| Statistical eye at 10⁻⁶ | 0.787 UI × 0.400 FS | |
 
-Hardware figures will replace these as Phases 2–4 complete; the bring-up
-log tracks which is which.
+- `docs/img/ber_waterfall_sim.png`: BER vs CTLE gain, minimum near gain 12,
+  rising over four decades toward either end.
+- `docs/img/eye_diagram_sim.png`: statistical eye, log10 BER with contours.
+- `docs/img/bathtub_jitter_sim.png`: bathtub with dual-Dirac fit and Q-scale
+  plot.
+
+Hardware figures will replace these as the roadmap phases complete.
 
 ---
 
-## 6. Known Limitations (read before extending)
+## 6. Known Limitations
 
-1. **Serial-bit datapath.** The measurement logic consumes one bit per
-   recovered-clock cycle. A real Native PHY at multi-Gbps delivers 32/64-bit
-   parallel words; Phase 2's main RTL task is widening the PRBS, checker,
-   and sampler datapaths (the register map and software are unaffected).
-   The architecture was kept bit-serial deliberately — it is the clearest
-   form for verification and teaching, and the parallelization is mechanical
-   (a parallel LFSR is N applications of the matrix-power trick).
-2. **Eye physics is software-driven.** Until the Reconfiguration Controller
-   address map for PI/threshold writes is implemented (Phase 4), the eye
-   sweep rasters time but not physics; in hardware today every bin would see
-   the same sampling point.
-3. **Quasi-static CDC is a software contract.** Changing PRBS mode or sweep
-   geometry while the engine is enabled is undefined; `BertCtrl` callers
-   must (and the provided sweeps do) disable first.
-4. **Pin locations are board-file-sourced.** `bert_top.qsf` carries IO
-   standards and signal names; physical PIN_ locations import from Terasic's
-   baseline QSF, which ships with the board and is not redistributed here.
-5. **The sim backend is behavioral, not bit-accurate.** It models the
-   register contract and plausible channel statistics, not the RTL. The RTL
-   contract is verified by the SystemVerilog testbenches; the two meet at
-   the register map.
+1. **No hardware results.** Everything above is simulation.
+2. **PMA addresses unknown.** `PMA_GTS`, `PHASE_STEPS_PER_UI` and
+   `VOLT_STEPS_PER_FS` are `None` until filled from the Agilex 5 GTS PHY
+   user guide. Until then only `bert_en`, loopback, counters and windows
+   work on hardware; PMA sweeps raise `NotImplementedError`.
+3. **Sampler offsets unverified.** Whether the GTS PMA exposes sampler phase
+   and threshold offsets through reconfiguration is not confirmed. If it does
+   not, the eye and bathtub need another method (for example TX jitter
+   injection or an external delay line). The waterfall does not depend on it.
+4. **XTS-HSMC compatibility unverified.** Whether the XTS-HSMC breakout
+   reaches the DE25-Standard transceiver pins is not yet confirmed.
+5. **Jitter numbers are extrapolations.** RJ/DJ/TJ come from a dual-Dirac
+   fit typically 4 or more decades below the lowest measured point, and are
+   optimistic if a non-jitter floor exists.
+6. **Quasi-static CDC is a software contract.** Changing PRBS mode or
+   `DWELL` while the engine or a window is running is undefined; `BertCtrl`
+   and the sweeps respect this.
+7. **No pattern inversion.** O.150 specifies inverted output for some
+   patterns; Eyebert sends and checks the non-inverted sequence. Fine for
+   its own loopback, but third-party equipment may need an inversion option.
+8. **Pin locations** come from Terasic's baseline QSF, not redistributed
+   here; `bert_top.qsf` carries IO standards and names only.
 
 ---
 
@@ -409,28 +404,34 @@ log tracks which is which.
 
 | Phase | Work | Exit criterion |
 |---|---|---|
-| 2 — transceiver bring-up | Native PHY IP generation, parallel datapath gearing, Signal Tap probes per integration notes | BER = 0 over internal serial loopback at 3.125 Gbps, measured from Python |
-| 3 — external loopback | SMA cabling on XTS-HSMC, TX swing waterfall, attenuator-simulated channel loss | first hardware waterfall replaces the sim figure |
-| 4 — eye capture | Reconfig Controller PI/threshold address map in `bert_ctrl.py` | hardware eye with extracted opening |
-| 5 — publication | measured-results README, blog post, demo video | a stranger reproduces a sweep from the README alone |
-| 6+ — community | second-board far-end loopback; jitter decomposition (RJ/DJ via dual-Dirac fit on bathtub data — scipy is already a dependency); FEC-style burst statistics; port to a Xilinx GTY board to prove the PHY abstraction | external contributor lands a PR |
+| 0: tools | Quartus Pro with Agilex 5 support; Buildroot image and device tree with the lightweight bridge enabled | Linux boots on the DE25 and Python reads `INFO` |
+| 1: system and IP | Generate the Platform Designer system and GTS PHY IP at 3.125 Gbps, W=32 | design compiles and meets timing |
+| 2: PMA map | Fill `PMA_GTS` and step sizes from the GTS PHY user guide; record in `docs/bringup_log.md` | reconfiguration reads return documented values |
+| 3: internal loopback | `loopback_en`, PRBS31 | BER = 0 over a long window, measured from Python |
+| 4: SMA loopback | Cable loopback on XTS-HSMC, TX swing and CTLE sweeps | first hardware waterfall replaces the sim figure |
+| 5: eye and jitter | Hardware statistical eye and bathtub, dual-Dirac fit | hardware eye and RJ/DJ/TJ, or a documented alternative if sampler offsets are not exposed |
+| 6: publication | Measured-results README, write-up | a stranger reproduces a sweep from the README |
+| 7: two-board link | Far-end link between two boards | BER measured across boards |
 
 ---
 
 ## 8. Reproducing Everything in This Report
 
 ```bash
-# RTL: all six testbenches (Icarus Verilog ≥ 12)
+# RTL (Icarus Verilog >= 12)
+make -C sim lint
 make -C sim all
 
-# Software: unit tests
+# Software unit tests
 pytest software/tests/
 
 # End-to-end without hardware
 cd software/python
 python sweep.py --mode ber_ctle --sim --seed 7 --bits 2e8
-python sweep.py --mode eye --sim --seed 7
-cd ../analysis && python plot_ber.py && python plot_eye.py
+python sweep.py --mode eye      --sim --seed 7 --bits 1e9 --set tx_swing=24
+python sweep.py --mode bathtub  --sim --seed 7 --bits 1e9 --set tx_swing=24
+cd ../analysis && python plot_ber.py && python plot_eye.py && python jitter.py
 ```
 
-CI (`.github/workflows/ci.yml`) runs the identical sequence on every push.
+CI (`.github/workflows/ci.yml`) runs the same sequence, plus `ber_swing`, on
+every push.
