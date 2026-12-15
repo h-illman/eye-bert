@@ -118,6 +118,13 @@ module tb_bert_top;
     if (e1 - e0 != 6 || mb != 3) fail($sformatf("running errs=%0d burst=%0d expected 6/3", e1 - e0, mb));
     $display("6 injected errors: window=6, running=6, burst across a word boundary=3");
 
+    // CTRL.err_inject: one error per write, inserted on the TX side, counted exactly
+    meas_start(4000, RUN31);
+    repeat(3) begin wr(32'h00, RUN31 | 32'h80); repeat(40) @(negedge clk); end
+    meas_result(me, inv);
+    if (inv || me != 3) fail($sformatf("err_inject window errs=%0d expected 3", me));
+    $display("CTRL.err_inject: 3 writes -> exactly 3 errors through TX, loop and checker");
+
     // eye-edge point: 50%% bit errors inside a window, lock held by the window itself
     meas_start(2000, RUN31);
     dut.u_native_phy.corrupt_pct = 50;

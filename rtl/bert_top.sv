@@ -34,9 +34,9 @@ module bert_top #(
 
   // three clock domains: hps_clk (CSR, reconfig), xcvr_tx_clk (generator), xcvr_rx_clk (checker, window)
   logic xcvr_tx_clk, xcvr_rx_clk, pll_lock_phy;
-  logic [W-1:0] tx_data, rx_data;
+  logic [W-1:0] prbs_tx, tx_data, rx_data;
 
-  logic        bert_en_h, cnt_rst_h, loopback_en_h, hold_lock_h, meas_start_h, snap_trig_h;
+  logic        bert_en_h, cnt_rst_h, loopback_en_h, hold_lock_h, meas_start_h, err_inject_h, snap_trig_h;
   logic        xcvr_wr_h, xcvr_rd_h;
   logic [1:0]  prbs_mode_h;
   logic [31:0] dwell_words_h, xcvr_wdata_h;
@@ -52,13 +52,19 @@ module bert_top #(
   assign rstn_t = rstn_t_s[1];
   assign rstn_x = rstn_x_s[1];
 
-  // ---- hps -> tx: quasi-static levels
+  // ---- hps -> tx: quasi-static levels; error insertion as a toggle event
   logic [1:0] bert_en_t;
   logic [1:0] prbs_mode_t [1:0];
+  logic       inj_tgl_h;
+  logic [2:0] inj_tgl_t;
   always_ff @(posedge xcvr_tx_clk) begin
     bert_en_t      <= {bert_en_t[0], bert_en_h};
     prbs_mode_t[1] <= prbs_mode_t[0]; prbs_mode_t[0] <= prbs_mode_h;
   end
+  always_ff @(posedge hps_clk or negedge hps_resetn)
+    if (!hps_resetn) inj_tgl_h <= 1'b0; else if (err_inject_h) inj_tgl_h <= ~inj_tgl_h;
+  always_ff @(posedge xcvr_tx_clk or negedge rstn_t)
+    if (!rstn_t) inj_tgl_t <= '0; else inj_tgl_t <= {inj_tgl_t[1:0], inj_tgl_h};
 
   // ---- hps -> rx: quasi-static levels, events as toggles (a 1-cycle pulse can fall between rx edges)
   logic        cnt_tgl_h, meas_tgl_h;
@@ -85,8 +91,10 @@ module bert_top #(
   logic [31:0] max_burst_x;
 
   prbs_gen #(.W(W)) u_prbs_gen (
-    .clk(xcvr_tx_clk), .rst_n(rstn_t), .mode(prbs_mode_t[1]), .en(bert_en_t[1]), .data(tx_data)
+    .clk(xcvr_tx_clk), .rst_n(rstn_t), .mode(prbs_mode_t[1]), .en(bert_en_t[1]), .data(prbs_tx)
   );
+  // CTRL.err_inject flips bit 0 of one transmitted word: exactly one error on the wire
+  assign tx_data = prbs_tx ^ W'(inj_tgl_t[2] ^ inj_tgl_t[1]);
 
   ber_counter #(.W(W)) u_ber_counter (
     .clk(xcvr_rx_clk), .rst_n(rstn_x), .rx_data(rx_data), .mode(prbs_mode_x[1]), .en(bert_en_x[1]),
@@ -178,9 +186,11 @@ module bert_top #(
     end
   end
 
-  // ---- reconfiguration window: one Avalon-MM access per XCVR_CMD write, reconfig_clk = hps_clk
+  // ---- reconfiguration window: one Avalon-MM access per XCVR_CMD write, reconfig_clk = hps_clk.
+  // GTS reconfiguration reads are pipelined: waitrequest accepts the read, readdatavalid
+  // returns the data later (GTS PHY user guide 817660, Avalon MM interface signals).
   logic [RCFG_AW-1:0] rc_addr;
-  logic               rc_read, rc_write, rc_wait;
+  logic               rc_read, rc_write, rc_wait, rc_rvalid, rc_pend;
   logic [31:0]        rc_wdata, rc_rdata, xcvr_rdata_h;
 
   always_ff @(posedge hps_clk or negedge hps_resetn) begin
@@ -189,10 +199,16 @@ module bert_top #(
       rc_write     <= 1'b0;
       rc_addr      <= '0;
       rc_wdata     <= '0;
+      rc_pend      <= 1'b0;
       xcvr_rdata_h <= '0;
+    end else if (rc_pend) begin
+      if (rc_rvalid) begin
+        xcvr_rdata_h <= rc_rdata;
+        rc_pend      <= 1'b0;
+      end
     end else if (rc_read | rc_write) begin
       if (!rc_wait) begin
-        if (rc_read) xcvr_rdata_h <= rc_rdata;
+        rc_pend  <= rc_read;
         rc_read  <= 1'b0;
         rc_write <= 1'b0;
       end
@@ -212,10 +228,10 @@ module bert_top #(
     .s_axi_araddr(s_axi_araddr), .s_axi_arvalid(s_axi_arvalid), .s_axi_arready(s_axi_arready),
     .s_axi_rdata(s_axi_rdata), .s_axi_rresp(s_axi_rresp), .s_axi_rvalid(s_axi_rvalid), .s_axi_rready(s_axi_rready),
     .bert_en(bert_en_h), .cnt_rst(cnt_rst_h), .loopback_en(loopback_en_h), .hold_lock(hold_lock_h),
-    .prbs_mode(prbs_mode_h), .meas_start(meas_start_h), .dwell_words(dwell_words_h), .snap_trig(snap_trig_h),
+    .prbs_mode(prbs_mode_h), .meas_start(meas_start_h), .err_inject(err_inject_h), .dwell_words(dwell_words_h), .snap_trig(snap_trig_h),
     .xcvr_addr(xcvr_addr_h), .xcvr_wdata(xcvr_wdata_h), .xcvr_wr(xcvr_wr_h), .xcvr_rd(xcvr_rd_h),
     .pll_lock(pll_lock_s[1]), .rx_aligned(aligned_s[1]), .meas_busy(meas_busy_h), .snap_busy(snap_busy_h),
-    .xcvr_busy(rc_read | rc_write), .meas_invalid(meas_invalid_h),
+    .xcvr_busy(rc_read | rc_write | rc_pend), .meas_invalid(meas_invalid_h),
     .bit_cnt(bit_snap_h), .err_cnt(err_snap_h), .max_burst(burst_snap_h), .meas_err(meas_err_h),
     .xcvr_rdata(xcvr_rdata_h), .dp_width(8'(W))
   );
@@ -231,7 +247,8 @@ module bert_top #(
     .tx_ready(), .rx_ready(), .rx_is_lockedtodata(),
     .reconfig_clk(hps_clk), .reconfig_reset(~hps_resetn),
     .reconfig_address(rc_addr), .reconfig_read(rc_read), .reconfig_write(rc_write),
-    .reconfig_writedata(rc_wdata), .reconfig_readdata(rc_rdata), .reconfig_waitrequest(rc_wait)
+    .reconfig_writedata(rc_wdata), .reconfig_readdata(rc_rdata), .reconfig_readdatavalid(rc_rvalid),
+    .reconfig_waitrequest(rc_wait)
   );
 
 endmodule
