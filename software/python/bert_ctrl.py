@@ -16,6 +16,7 @@ class MeasurementInvalid(RuntimeError):
 class DevMem:
     """Real hardware: 32-bit accesses to the lightweight bridge through /dev/mem."""
     PMA = csr_map.PMA_GTS
+    HAS_ATTR_MAILBOX = True
     PHASE_STEPS_PER_UI = csr_map.PHASE_STEPS_PER_UI
     VOLT_STEPS_PER_FS = csr_map.VOLT_STEPS_PER_FS
 
@@ -175,6 +176,31 @@ class BertCtrl:
         addr, w, lsb, signed = self._pma(name)
         v = (self.xcvr_read(addr) >> lsb) & ((1 << w) - 1)
         return v - (1 << w) if signed and v >> (w - 1) else v
+
+    def inject_error(self, n=1):
+        """Insert n single-bit errors on the TX side (CTRL.err_inject), one per write."""
+        for _ in range(n):
+            self.field_write("err_inject", 1)
+
+    def attr(self, opcode, data=0, lane=0, timeout=0.1):
+        """GTS attribute mailbox write: request, wait for acknowledge, release, wait for idle.
+
+        Sequence from the GTS PHY user guide (817660, attribute access method); the guide gives
+        no timeout, so 100 ms per phase is an assumption. Confirm at bring-up."""
+        cmd = (data & 0xFFFF) << 16 | (lane & 0xF) << 8 | (opcode & 0xFF)
+        for word, want in ((cmd | 1 << 15, 1 << 15), (cmd, 0)):
+            self.xcvr_write(csr_map.ATTR_CMD, word)
+            deadline = time.monotonic() + timeout
+            while self.xcvr_read(csr_map.ATTR_STATUS) & 0xC000 != want:
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"attribute opcode 0x{opcode:02X}: mailbox did not answer")
+
+    def set_serial_loopback(self, on):
+        """Internal serial loopback. On GTS hardware this is an attribute mailbox call;
+        the guide documents data 6 for serial loopback; 0 to clear is assumed."""
+        self.field_write("loopback_en", int(bool(on)))
+        if self._be.HAS_ATTR_MAILBOX:
+            self.attr(csr_map.ATTR_LOOPBACK, 6 if on else 0)
 
     def set_tx_cfg(self, swing, pre=0, post=0):
         self.set_pma("tx_swing", swing)

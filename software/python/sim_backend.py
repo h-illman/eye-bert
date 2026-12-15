@@ -26,12 +26,13 @@ PMA_SIM = {   # made-up addresses: name -> (address, msb, lsb, signed)
     "tx_swing":  (0x1000, 4, 0, False),
     "tx_pre":    (0x1000, 9, 5, False),
     "tx_post":   (0x1000, 14, 10, False),
+    "tx_pre2":   (0x1000, 17, 15, False),   # not part of the channel model
     "ctle_gain": (0x2000, 4, 0, False),
     "vga_gain":  (0x2000, 9, 5, False),
     "eye_phase": (0x3000, 7, 0, True),
     "eye_volt":  (0x3004, 6, 0, True),
 }
-RESET = {"tx_swing": 12, "tx_pre": 0, "tx_post": 0, "ctle_gain": 12, "vga_gain": 4,
+RESET = {"tx_swing": 12, "tx_pre": 0, "tx_post": 0, "tx_pre2": 0, "ctle_gain": 12, "vga_gain": 4,
          "eye_phase": 0, "eye_volt": 0}
 
 R = csr_map.REGS
@@ -70,6 +71,7 @@ def ber_model(ch, phase_ui, volt):
 
 class SimMem:
     PMA = PMA_SIM
+    HAS_ATTR_MAILBOX = True   # modelled: acknowledges every request, records the attribute
     PHASE_STEPS_PER_UI = 128
     VOLT_STEPS_PER_FS = 64
 
@@ -78,6 +80,7 @@ class SimMem:
         self._run_rng = np.random.default_rng(None if seed is None else seed + 1)   # wall-clock counters
         self._regs = {R["CTRL"]: 0, R["DWELL"]: 31250, R["XCVR_ADDR"]: 0, R["XCVR_WDATA"]: 0}
         self._pma = {}
+        self.attrs = {}   # opcode -> last data written through the attribute mailbox
         for n, v in RESET.items():
             self._pma_set(n, v)
         self._busy = {"meas": 0, "snap": 0, "xcvr": 0}
@@ -149,6 +152,10 @@ class SimMem:
                 self._cnt = [0, 0, 0]
             if not self._en and self._busy["meas"]:
                 self._invalid = 1
+            if value & 0x80 and self._en:   # err_inject: one error, seen by any open window too
+                self._cnt[1] += 1
+                if self._busy["meas"]:
+                    self._meas_err += 1
             if value & 0x40:
                 self._busy["meas"] = 1
                 self._invalid = int(not self._en)
@@ -162,6 +169,11 @@ class SimMem:
             addr = self._regs[R["XCVR_ADDR"]]
             if value & 1:
                 self._pma[addr] = self._regs[R["XCVR_WDATA"]]
+                if addr == csr_map.ATTR_CMD:   # mailbox: acknowledge a request, go idle on release
+                    w = self._pma[addr]
+                    self._pma[csr_map.ATTR_STATUS] = w & 0x8000
+                    if w & 0x8000:
+                        self.attrs[w & 0xFF] = w >> 16
             if value & 2:
                 self._rdata = self._pma.get(addr, 0)
             if value & 3:

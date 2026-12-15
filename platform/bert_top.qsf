@@ -18,22 +18,17 @@ set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/axi_csr.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/bert_top.sv
 set_global_assignment -name SDC_FILE bert_top.sdc
 
-# XTS-HSMC SMA channel 0 — transceiver pins via HSMC connector
-set_instance_assignment -name IO_STANDARD "HIGH SPEED DIFFERENTIAL I/O" -to HSMC_TX_p[0]
-set_instance_assignment -name IO_STANDARD "HIGH SPEED DIFFERENTIAL I/O" -to HSMC_TX_n[0]
-set_instance_assignment -name IO_STANDARD "HIGH SPEED DIFFERENTIAL I/O" -to HSMC_RX_p[0]
-set_instance_assignment -name IO_STANDARD "HIGH SPEED DIFFERENTIAL I/O" -to HSMC_RX_n[0]
-set_instance_assignment -name IO_STANDARD LVDS -to HSMC_CLKOUT_p1
-set_instance_assignment -name IO_STANDARD LVDS -to HSMC_CLKOUT_n1
-
-# Map top-level ports to board signal names
-set_instance_assignment -name VIRTUAL_PIN OFF -to tx_serial_p
-set_location_assignment -to tx_serial_p "HSMC_TX_p[0]"
-set_location_assignment -to tx_serial_n "HSMC_TX_n[0]"
-set_location_assignment -to rx_serial_p "HSMC_RX_p[0]"
-set_location_assignment -to rx_serial_n "HSMC_RX_n[0]"
-set_location_assignment -to xcvr_refclk_p "HSMC_CLKOUT_p1"
-set_location_assignment -to xcvr_refclk_n "HSMC_CLKOUT_n1"
+# Transceiver pins: NOT assigned yet, on purpose.
+# DE25-Standard user manual (revD, Table 3-18): all four GTS lanes go only to the HSMC
+# connector (TX on AU/AR/AN/AL129, RX on AT/AP/AM/AK135), and the GTS reference clock
+# inputs are also HSMC pins, at the HSMC_XCVR_RX_P[6]/[7] positions (FPGA AP120 / AT120).
+# The v1 assumption (refclk on HSMC_CLKOUT_p1) was wrong: that is a fabric clock pin and
+# cannot feed the GTS PLL or CDR. Confirm lane order and refclk pins against the board
+# schematic, then assign with PIN_xx locations (docs/bringup_checklist.md, step 1):
+#   set_location_assignment PIN_<tx lane 0 p> -to tx_serial_p
+#   set_location_assignment PIN_<rx lane 0 p> -to rx_serial_p
+#   set_location_assignment PIN_AP120 -to xcvr_refclk_p     ;# unconfirmed
+# Usually the GTS PHY IP and the board's baseline QSF set the I/O standards for these pins.
 
 set_global_assignment -name ENABLE_SIGNALTAP OFF
 set_global_assignment -name USE_SIGNALTAP_FILE bert_debug.stp

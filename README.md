@@ -28,7 +28,9 @@ software testbed before the board enters the picture.
 
 *Simulation mode (`--sim`, seed 7). The fit recovers the model's jitter:
 RJ 0.0178 UI rms (truth 0.0179), DJ 0.0541 UI (truth 0.0540), TJ(1e-12)
-0.298 UI. Hardware results will replace these (see `docs/bringup_log.md`).*
+0.298 UI. Hardware results will replace these (see `docs/bringup_log.md`). The Agilex 5
+GTS transceiver documents no software eye scan, so on this board the eye and jitter fit
+stay simulation-only for now; the waterfall and TX equalization sweeps run on hardware.*
 
 ---
 
@@ -77,6 +79,7 @@ map:
 
 - **PRBS generator:** Galois LFSR, PRBS-7/15/31, W bits per clock (W = 32) on the transceiver TX clock
 - **Checker:** self-synchronizing (locks in 3 cycles at W = 32), dead-link guard, leaky-bucket loss of lock, 64-bit counters with race-free snapshots, burst tracking
+- **Error insertion:** one bit flipped per register write, to prove the counting path on hardware
 - **Gated windows:** exactly `dwell × W` bits per measurement, lock held through the window so BER up to 0.5 is counted exactly at the eye edge
 - **Transceiver access:** a reconfiguration window onto the PHY, so software sets TX swing and emphasis, CTLE and VGA gain, and sampler offsets
 - **Python stack:** `mmap` control, sweeps, statistical eye, bathtub, dual-Dirac jitter fit with confidence bounds
@@ -90,6 +93,7 @@ A5ED013BB32AE4S) + **XTS-HSMC** SMA breakout. Quartus Pro + Buildroot Linux.
 - [Architecture](docs/architecture.md): block diagram, clock domains, lock algorithm
 - [Register map](docs/register_map.md): every field, every offset (v2)
 - [Integration notes](docs/integration_notes.md): Platform Designer wiring, first compile, first BER check
+- [Bring-up checklist](docs/bringup_checklist.md): what the board needs and the first session, step by step
 - [Bring-up log](docs/bringup_log.md): what's measured vs simulated
 - [Deviations](docs/deviations.md): where v2 departs from the original plan, and why
 

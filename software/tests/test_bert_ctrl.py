@@ -152,3 +152,32 @@ def test_cli_writes_mode_tagged_file(tmp_path):
     files = sorted(os.listdir(tmp_path))
     assert [f.split("_2")[0] for f in files] == ["bathtub", "ber_ctle"]
     assert str(np.load(tmp_path / files[0])["mode"]) == "bathtub"
+
+
+def test_err_inject_counts_exactly_in_a_window():
+    from sim_backend import SimMem
+    with BertCtrl(backend=SimMem(seed=1)) as c:
+        c.field_write("bert_en", 1)
+        c.write(csr_map.reg("DWELL"), 31250)
+        c.field_write("meas_start", 1)
+        c.inject_error(3)
+        c._wait("meas_busy", 1.0)
+        assert c._read64("MEAS_ERR_LO") == 3
+        assert c.field_read("err_inject") == 0   # W1P reads back 0
+
+
+def test_serial_loopback_goes_through_the_attribute_mailbox():
+    from sim_backend import SimMem
+    be = SimMem(seed=1)
+    with BertCtrl(backend=be) as c:
+        c.set_serial_loopback(True)
+        assert be.attrs[csr_map.ATTR_LOOPBACK] == 6 and c.field_read("loopback_en") == 1
+        c.set_serial_loopback(False)
+        assert be.attrs[csr_map.ATTR_LOOPBACK] == 0
+
+
+def test_bringup_script_passes_in_simulation():
+    r = subprocess.run([sys.executable, "bringup.py", "--sim", "--bits", "1e9"],
+                       cwd=os.path.join(HERE, "..", "python"), capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.count("PASS") == 7

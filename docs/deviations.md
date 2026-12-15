@@ -34,8 +34,23 @@ bring-up. Each entry says what changed, why, and what it costs.
 - **Invalid windows.** Sweeps retry once after a relock, then record the point as unusable rather than stopping the sweep.
 - **No pattern inversion.** PRBS is sent and checked non-inverted. ITU-T O.150 inverts some patterns; this only matters when talking to a commercial BERT. Easy to add as a CTRL bit if needed.
 
+## Pre-board pass (2026-12-15, second session)
+
+Read against the Agilex 5 GTS PHY user guide (817660 v25.3) and the DE25-Standard user
+manual (revD). Branch `preboard-bringup`.
+
+| # | Was | Now | Why |
+|---|---|---|---|
+| 13 | Reconfiguration reads complete when `waitrequest` drops | The master waits for `readdatavalid` | The GTS reconfiguration port is pipelined; data arrives after the read is accepted. |
+| 14 | No way to insert errors | `CTRL[7] err_inject`: one bit flipped on the TX side per write | Proves on hardware that every error on the wire is counted, before trusting any BER. Not in the original plan. |
+| 15 | Serial loopback through a PHY port | Through the GTS attribute mailbox (opcode 0x40) from software | GTS has no loopback port; the guide documents the mailbox. |
+| 16 | `PMA_GTS` empty | TX main, pre, pre2 and post taps filled from the guide; CTLE, VGA and eye entries stay empty | Only TX taps have documented runtime registers. Addresses are stored as word addresses. |
+| 17 | Refclk on `HSMC_CLKOUT_p1`, transceiver pins named in the QSF | Pins left unassigned with a template | `HSMC_CLKOUT_p1` is a fabric pin and can't feed the GTS; the real refclk pins are on the HSMC connector. Wrong pins are worse than none. |
+| 18 | Buildroot Linux image | Terasic's DE25-Standard Ubuntu image plus our block in its GHRD | It already boots the HPS and enables the bridge; one less build to maintain. Buildroot stays possible later. |
+| 19 | First board session undefined | `bringup.py` (7 ordered checks with hints) and `docs/bringup_checklist.md` | Keeps a borrowed-board session short. |
+
 ## Open questions that could change scope
 
-1. **Does the Agilex 5 GTS PMA expose sampler phase and threshold offsets?** The statistical eye and jitter numbers depend on it. If it does not, the BER waterfall still works, and the eye would need another method (TX jitter or amplitude stepping, or an external delay line). Needs the GTS PHY user guide.
-2. **Is the XTS-HSMC SMA card usable with the DE25-Standard transceiver pins?** This was the open question for Terasic in the spring. If not, a different SMA breakout is needed before Phase 3.
+1. **Answered: the GTS guide documents no software eye scan.** Only the Transceiver Toolkit's eye viewer, which gives eye height and width over JTAG through an undocumented path. So the statistical eye, bathtub and jitter fit run in simulation only, unless (a) we capture the toolkit's register traffic on the board and reproduce it, (b) we add an external variable delay line, or (c) we accept eye height and width from the toolkit. Drew's call; the waterfall, error insertion and TX equalization sweeps are unaffected.
+2. **Mostly answered: the XTS-HSMC alone is not enough.** Its lane pins match, but the GTS reference clock must also come in through the HSMC connector and the XTS doesn't supply it. Something has to put 156.25 MHz on those pins (a small adapter with an oscillator, most likely). Confirm with the board schematic before buying or building anything.
 3. **Second board.** A two-board link (real channel, independent clocks) would make the tool far more convincing. It is a hardware purchase, so it is Drew's call.
