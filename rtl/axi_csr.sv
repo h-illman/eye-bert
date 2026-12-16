@@ -26,6 +26,7 @@ module axi_csr (
   output logic        hold_lock,
   output logic [1:0]  prbs_mode,
   output logic        meas_start,
+  output logic        err_inject,
   output logic [31:0] dwell_words,
   output logic        snap_trig,
   output logic [23:0] xcvr_addr,
@@ -113,7 +114,7 @@ module axi_csr (
     for (int i = 0; i < 4; i++) strb_merge[8*i +: 8] = strb[i] ? nw[8*i +: 8] : old[8*i +: 8];
   endfunction
 
-  // W1P fields (cnt_rst, meas_start, snap, xcvr_wr/rd) are single-cycle pulses and read back 0
+  // W1P fields (cnt_rst, meas_start, err_inject, snap, xcvr_wr/rd) are single-cycle pulses and read back 0
   always_ff @(posedge clk or negedge resetn) begin
     if (!resetn) begin
       bert_en     <= 1'b0;
@@ -122,6 +123,7 @@ module axi_csr (
       hold_lock   <= 1'b0;
       prbs_mode   <= 2'b00;
       meas_start  <= 1'b0;
+      err_inject  <= 1'b0;
       dwell_words <= 32'd31250;
       snap_trig   <= 1'b0;
       xcvr_addr   <= '0;
@@ -131,6 +133,7 @@ module axi_csr (
     end else begin
       cnt_rst    <= 1'b0;
       meas_start <= 1'b0;
+      err_inject <= 1'b0;
       snap_trig  <= 1'b0;
       xcvr_wr    <= 1'b0;
       xcvr_rd    <= 1'b0;
@@ -144,6 +147,7 @@ module axi_csr (
             hold_lock   <= wv[3];
             prbs_mode   <= wv[5:4];
             meas_start  <= wv[6];
+            err_inject  <= wv[7];
           end
           A_DWELL:      dwell_words <= strb_merge(dwell_words, wdata_q, wstrb_q);
           A_SNAP:       snap_trig   <= wdata_q[0] & wstrb_q[0];

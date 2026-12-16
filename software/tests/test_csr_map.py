@@ -51,6 +51,11 @@ def test_fields_within_32_bits_and_no_overlap():
 def test_pma_tables_cover_the_same_attributes():
     from sim_backend import PMA_SIM
     assert set(csr_map.PMA_GTS) == set(PMA_SIM) == {
-        "tx_swing", "tx_pre", "tx_post", "ctle_gain", "vga_gain", "eye_phase", "eye_volt"}
-    assert all(v[0] is None for v in csr_map.PMA_GTS.values())   # filled at bring-up, not guessed
+        "tx_swing", "tx_pre", "tx_post", "tx_pre2", "ctle_gain", "vga_gain", "eye_phase", "eye_volt"}
+    for name, (addr, msb, lsb, _) in csr_map.PMA_GTS.items():
+        if addr is None:   # no runtime register documented: must stay unmapped, never guessed
+            assert name in {"ctle_gain", "vga_gain", "eye_phase", "eye_volt"}
+        else:              # lane-0 word address fits the 18-bit per-lane reconfiguration port
+            assert 0 <= addr < 1 << 18 and 31 >= msb >= lsb >= 0
+    assert csr_map.ATTR_CMD < 1 << 18 and csr_map.ATTR_STATUS == csr_map.ATTR_CMD + 1
     assert csr_map.PMA_GTS["eye_phase"][3] and csr_map.PMA_GTS["eye_volt"][3]

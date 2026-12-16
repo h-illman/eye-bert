@@ -29,6 +29,7 @@ module native_phy_xcvr #(
   input  logic               reconfig_write,
   input  logic [31:0]        reconfig_writedata,
   output logic [31:0]        reconfig_readdata,
+  output logic               reconfig_readdatavalid,
   output logic               reconfig_waitrequest
 );
 endmodule

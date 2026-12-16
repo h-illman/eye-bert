@@ -18,22 +18,19 @@ set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/axi_csr.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../rtl/bert_top.sv
 set_global_assignment -name SDC_FILE bert_top.sdc
 
-# XTS-HSMC SMA channel 0 — transceiver pins via HSMC connector
-set_instance_assignment -name IO_STANDARD "HIGH SPEED DIFFERENTIAL I/O" -to HSMC_TX_p[0]
-set_instance_assignment -name IO_STANDARD "HIGH SPEED DIFFERENTIAL I/O" -to HSMC_TX_n[0]
-set_instance_assignment -name IO_STANDARD "HIGH SPEED DIFFERENTIAL I/O" -to HSMC_RX_p[0]
-set_instance_assignment -name IO_STANDARD "HIGH SPEED DIFFERENTIAL I/O" -to HSMC_RX_n[0]
-set_instance_assignment -name IO_STANDARD LVDS -to HSMC_CLKOUT_p1
-set_instance_assignment -name IO_STANDARD LVDS -to HSMC_CLKOUT_n1
-
-# Map top-level ports to board signal names
-set_instance_assignment -name VIRTUAL_PIN OFF -to tx_serial_p
-set_location_assignment -to tx_serial_p "HSMC_TX_p[0]"
-set_location_assignment -to tx_serial_n "HSMC_TX_n[0]"
-set_location_assignment -to rx_serial_p "HSMC_RX_p[0]"
-set_location_assignment -to rx_serial_n "HSMC_RX_n[0]"
-set_location_assignment -to xcvr_refclk_p "HSMC_CLKOUT_p1"
-set_location_assignment -to xcvr_refclk_n "HSMC_CLKOUT_n1"
+# Transceiver pins, lane 0 (DE25-Standard user manual, Oct 2025, Table 3-18).
+# All four GTS lanes go only to the HSMC connector: TX_P on AU/AR/AN/AL129, RX_P on
+# AT/AP/AM/AK135 for lanes 0 to 3. The GTS reference clock also enters through HSMC,
+# at the HSMC_XCVR_RX_P[6] position (AP120, "GTS Reference Clock", HSMC pins 6/8).
+# AT120 at HSMC_XCVR_RX_P[7] (HSMC pins 2/4, "GTS RX Reference Clock") is free for a
+# separate RX CDR clock.
+# The board's clock generator (Figure 3-16) has no output to the GTS, so a card on the
+# HSMC connector must supply 156.25 MHz on AP120 (docs/bringup_checklist.md).
+# Only the P pins are assigned; Quartus places the N side. The GTS PHY IP sets the
+# I/O standards.
+set_location_assignment PIN_AU129 -to tx_serial_p
+set_location_assignment PIN_AT135 -to rx_serial_p
+set_location_assignment PIN_AP120 -to xcvr_refclk_p
 
 set_global_assignment -name ENABLE_SIGNALTAP OFF
 set_global_assignment -name USE_SIGNALTAP_FILE bert_debug.stp

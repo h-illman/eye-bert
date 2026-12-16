@@ -15,10 +15,11 @@ hard-codes it.
 |--------|------------|---------|----------------|----------|-----|-------------|
 | 0x00   | CTRL       | [0]     | `bert_en`      | 0        | RW  | Enable generator and checker |
 | 0x00   | CTRL       | [1]     | `cnt_rst`      | 0        | W1P | Clear the running bit/error/burst counters |
-| 0x00   | CTRL       | [2]     | `loopback_en`  | 0        | RW  | Transceiver internal serial loopback |
+| 0x00   | CTRL       | [2]     | `loopback_en`  | 0        | RW  | Drives the PHY wrapper's serial-loopback input. On the Agilex 5 GTS PHY, internal serial loopback is set through the attribute mailbox instead (`BertCtrl.set_serial_loopback`) |
 | 0x00   | CTRL       | [3]     | `hold_lock`    | 0        | RW  | Hold off loss-of-lock (set while a sweep moves the sampler between windows) |
 | 0x00   | CTRL       | [5:4]   | `prbs_mode`    | 0        | RW  | 00=PRBS7, 01=PRBS15, 10=PRBS31 |
 | 0x00   | CTRL       | [6]     | `meas_start`   | 0        | W1P | Start one gated measurement window |
+| 0x00   | CTRL       | [7]     | `err_inject`   | 0        | W1P | Flip bit 0 of one transmitted word: exactly one error on the wire |
 | 0x10   | DWELL      | [31:0]  | `dwell_words`  | 31250    | RW  | Window length in datapath words (bits = `dwell_words × W`) |
 | 0x14   | SNAP       | [0]     | `snap`         | 0        | W1P | Atomic snapshot of the running counters |
 | 0x20   | XCVR_ADDR  | [23:0]  | `xcvr_addr`    | 0        | RW  | Transceiver reconfiguration address |

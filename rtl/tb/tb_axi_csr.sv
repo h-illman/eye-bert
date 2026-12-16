@@ -6,7 +6,7 @@ module tb_axi_csr;
   logic awvalid, awready, wvalid, wready, bvalid, bready, arvalid, arready, rvalid, rready;
   logic [3:0] wstrb;
   logic [1:0] bresp, rresp;
-  logic bert_en, cnt_rst, loopback_en, hold_lock, meas_start, snap_trig, xcvr_wr, xcvr_rd;
+  logic bert_en, cnt_rst, loopback_en, hold_lock, meas_start, err_inject, snap_trig, xcvr_wr, xcvr_rd;
   logic [1:0] prbs_mode;
   logic [31:0] dwell_words, xcvr_wdata;
   logic [23:0] xcvr_addr;
@@ -19,7 +19,7 @@ module tb_axi_csr;
     .s_axi_araddr(araddr), .s_axi_arvalid(arvalid), .s_axi_arready(arready),
     .s_axi_rdata(rdata), .s_axi_rresp(rresp), .s_axi_rvalid(rvalid), .s_axi_rready(rready),
     .bert_en(bert_en), .cnt_rst(cnt_rst), .loopback_en(loopback_en), .hold_lock(hold_lock),
-    .prbs_mode(prbs_mode), .meas_start(meas_start), .dwell_words(dwell_words), .snap_trig(snap_trig),
+    .prbs_mode(prbs_mode), .meas_start(meas_start), .err_inject(err_inject), .dwell_words(dwell_words), .snap_trig(snap_trig),
     .xcvr_addr(xcvr_addr), .xcvr_wdata(xcvr_wdata), .xcvr_wr(xcvr_wr), .xcvr_rd(xcvr_rd),
     .pll_lock(1'b1), .rx_aligned(1'b1), .meas_busy(1'b0), .snap_busy(1'b1), .xcvr_busy(1'b0), .meas_invalid(1'b1),
     .bit_cnt(64'h1122334455667788), .err_cnt(64'h00000000000000AA), .max_burst(32'd7),
@@ -40,12 +40,12 @@ module tb_axi_csr;
     if (v !== e) begin $error("%s: read %h expected %h", what, v, e); $fatal(1); end
   endtask
 
-  int n_cnt=0, n_meas=0, n_snap=0, n_wr=0, n_rd=0, wide=0;
-  logic cnt_q=0, meas_q=0, snap_q=0, wr_q=0, rd_q=0;
+  int n_inj=0, n_cnt=0, n_meas=0, n_snap=0, n_wr=0, n_rd=0, wide=0;
+  logic inj_q=0, cnt_q=0, meas_q=0, snap_q=0, wr_q=0, rd_q=0;
   always @(posedge clk) begin
-    n_cnt += cnt_rst; n_meas += meas_start; n_snap += snap_trig; n_wr += xcvr_wr; n_rd += xcvr_rd;
-    if ((cnt_rst & cnt_q) | (meas_start & meas_q) | (snap_trig & snap_q) | (xcvr_wr & wr_q) | (xcvr_rd & rd_q)) wide++;
-    cnt_q <= cnt_rst; meas_q <= meas_start; snap_q <= snap_trig; wr_q <= xcvr_wr; rd_q <= xcvr_rd;
+    n_inj += err_inject; n_cnt += cnt_rst; n_meas += meas_start; n_snap += snap_trig; n_wr += xcvr_wr; n_rd += xcvr_rd;
+    if ((err_inject & inj_q) | (cnt_rst & cnt_q) | (meas_start & meas_q) | (snap_trig & snap_q) | (xcvr_wr & wr_q) | (xcvr_rd & rd_q)) wide++;
+    inj_q <= err_inject; cnt_q <= cnt_rst; meas_q <= meas_start; snap_q <= snap_trig; wr_q <= xcvr_wr; rd_q <= xcvr_rd;
   end
 
   initial begin
@@ -61,17 +61,17 @@ module tb_axi_csr;
     if (!bert_en || !loopback_en || !hold_lock || prbs_mode !== 2'b01) begin $error("CTRL fields"); $fatal(1); end
     chk(32'h00, 32'h0000_001D, "CTRL readback");
 
-    wr(32'h00, 32'h0000_0063);   // cnt_rst + meas_start pulses, PRBS31, bert_en
+    wr(32'h00, 32'h0000_00E3);   // cnt_rst + meas_start + err_inject pulses, PRBS31, bert_en
     wr(32'h14, 32'h1);
     wr(32'h28, 32'h1);
     wr(32'h28, 32'h2);
     repeat(3) @(posedge clk); #1;
-    if (n_cnt!==1 || n_meas!==1 || n_snap!==1 || n_wr!==1 || n_rd!==1 || wide!==0) begin
-      $error("W1P pulses cnt=%0d meas=%0d snap=%0d wr=%0d rd=%0d wide=%0d", n_cnt, n_meas, n_snap, n_wr, n_rd, wide); $fatal(1);
+    if (n_inj!==1 || n_cnt!==1 || n_meas!==1 || n_snap!==1 || n_wr!==1 || n_rd!==1 || wide!==0) begin
+      $error("W1P pulses inj=%0d cnt=%0d meas=%0d snap=%0d wr=%0d rd=%0d wide=%0d", n_inj, n_cnt, n_meas, n_snap, n_wr, n_rd, wide); $fatal(1);
     end
     chk(32'h00, 32'h0000_0021, "W1P bits read back 0");
     chk(32'h28, 32'h0, "XCVR_CMD reads 0");
-    $display("five W1P fields: exactly one single-cycle pulse each, read back 0");
+    $display("six W1P fields: exactly one single-cycle pulse each, read back 0");
 
     wr(32'h10, 32'hFFFF_FF42, 4'b0001);
     chk(32'h10, (32'd31250 & 32'hFFFFFF00) | 32'h42, "byte-strobe DWELL");

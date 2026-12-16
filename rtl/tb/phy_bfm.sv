@@ -34,6 +34,7 @@ module native_phy_xcvr #(
   input  logic               reconfig_write,
   input  logic [31:0]        reconfig_writedata,
   output logic [31:0]        reconfig_readdata,
+  output logic               reconfig_readdatavalid,
   output logic               reconfig_waitrequest
 );
 
@@ -72,17 +73,27 @@ module native_phy_xcvr #(
   assign tx_ready           = pll_locked;
   assign rx_ready           = rx_is_lockedtodata;
 
-  // reconfig: 256-word register file, 3 waitstates per access
+  // reconfig: 256-word register file, 3 waitstates per access; read data returns with
+  // readdatavalid 2 cycles after the read is accepted (pipelined, as on the GTS PHY)
   logic [31:0] rmem [0:255];
   int          rwait = 0;
+  logic [31:0] rd_q [0:1];
+  logic [1:0]  rv_q = '0;
   initial for (int i = 0; i < 256; i++) rmem[i] = 32'hA5000000 | i;
-  assign reconfig_waitrequest = (reconfig_read | reconfig_write) && rwait != 3;
-  assign reconfig_readdata    = rmem[reconfig_address[7:0]];
+  assign reconfig_waitrequest   = (reconfig_read | reconfig_write) && rwait != 3;
+  assign reconfig_readdata      = rv_q[1] ? rd_q[1] : 32'hXXXXXXXX;
+  assign reconfig_readdatavalid = rv_q[1];
   always_ff @(posedge reconfig_clk) begin
+    rv_q    <= {rv_q[0], 1'b0};
+    rd_q[1] <= rd_q[0];
     if (reconfig_read | reconfig_write) begin
       if (rwait != 3) rwait <= rwait + 1;
       else begin
         if (reconfig_write) rmem[reconfig_address[7:0]] <= reconfig_writedata;
+        if (reconfig_read) begin
+          rd_q[0] <= rmem[reconfig_address[7:0]];
+          rv_q[0] <= 1'b1;
+        end
         rwait <= 0;
       end
     end

@@ -25,7 +25,9 @@ Generate the Agilex 5 **GTS** transceiver PHY IP from the IP catalog
 port on the PHY IP itself):
 
 - Data rate: start at **3.125 Gbps** for bring-up, raise after clean BER.
-- Reference clock: **156.25 MHz** from `HSMC_CLKOUT_p1` (matches the SDC).
+- Reference clock: **156.25 MHz** on AP120, the `HSMC_XCVR_RX_P[6]`
+  position on the HSMC connector. The board has no GTS clock of its own
+  (see `docs/bringup_checklist.md`; `HSMC_CLKOUT_p1` cannot feed the GTS).
 - Parallel data width: **32 bits**, matching `bert_top`'s `W` parameter
   (change `W` if you choose another width). Use a PMA-direct or basic PCS
   mode that passes raw data bits, no 8b/10b or 64b/66b encoding and no
@@ -35,18 +37,23 @@ port on the PHY IP itself):
   bring-up log.
 - `tx_coreclkin`/`rx_coreclkin` are driven from `tx_clkout`/`rx_clkout`:
   the generator runs on the TX clock, the checker on the recovered RX clock.
-- Enable the **serial loopback** input and tie it to `loopback_en`
-  (CTRL[2]). This is the pre-SMA sanity path.
+- Internal **serial loopback** on GTS is set through the attribute mailbox
+  (opcode 0x40, data 6), not a port; `BertCtrl.set_serial_loopback()` does
+  this. CTRL[2] `loopback_en` still drives the wrapper's input for PHYs that
+  have one.
 - Enable the **Avalon-MM reconfiguration interface**. `bert_top` drives it
-  from `hps_clk` with `RCFG_AW = 18` address bits and waitrequest semantics
-  (no `readdatavalid`). If the generated interface differs, adjust the
-  master in `bert_top.sv` (about 20 lines) and `RCFG_AW`.
-- After generation, fill `PMA_GTS` in `software/python/csr_map.py` from the
-  GTS PHY user guide: addresses and bit fields for TX swing, pre and post
-  emphasis, CTLE and VGA gain, and the sampler phase and threshold offsets,
-  plus `PHASE_STEPS_PER_UI` and `VOLT_STEPS_PER_FS`. Record the source
-  table in `docs/bringup_log.md`. Until then `set_pma` refuses with a clear
-  error, and only the BER and waterfall at default settings work.
+  from `hps_clk` (the guide allows 100 to 125 MHz) with `RCFG_AW = 18` word
+  address bits: choose a separate Avalon interface per PMA. Writes complete
+  when `waitrequest` drops; reads return later with `readdatavalid`, which
+  the master waits for. The guide lists byte addresses; `PMA_GTS` stores
+  word addresses (byte >> 2).
+- `PMA_GTS` in `software/python/csr_map.py` now holds the TX tap
+  addresses from the GTS PHY user guide; confirm them at bring-up. Still
+  missing: runtime CTLE and VGA registers (the guide only documents them as
+  compile-time settings) and any sampler phase or threshold offset (the
+  guide documents no eye scan). Those entries stay `None`, so `set_pma`
+  refuses them with a clear error; TX sweeps, the waterfall and error
+  insertion work.
 
 ## First Compile
 
@@ -82,7 +89,8 @@ with BertCtrl() as c:                 # checks INFO.version == 2
 
 Expected: `rx_aligned=True`, `errs=0` in internal loopback. Then move to the
 SMA external loopback (`loopback_en=0`, cables on the XTS-HSMC card) and run
-`python sweep.py --mode ber_swing` once `PMA_GTS` is filled.
+`python sweep.py --mode ber_swing`. `software/python/bringup.py` runs
+the whole first-session sequence; see `docs/bringup_checklist.md`.
 
 ## Signal Tap Probes for Phase 2 Bring-up
 
