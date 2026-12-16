@@ -25,9 +25,9 @@ Generate the Agilex 5 **GTS** transceiver PHY IP from the IP catalog
 port on the PHY IP itself):
 
 - Data rate: start at **3.125 Gbps** for bring-up, raise after clean BER.
-- Reference clock: **156.25 MHz** on the GTS refclk pins, which on the DE25
-  are HSMC pins (see `docs/bringup_checklist.md`; `HSMC_CLKOUT_p1` cannot
-  feed the GTS).
+- Reference clock: **156.25 MHz** on AP120, the `HSMC_XCVR_RX_P[6]`
+  position on the HSMC connector. The board has no GTS clock of its own
+  (see `docs/bringup_checklist.md`; `HSMC_CLKOUT_p1` cannot feed the GTS).
 - Parallel data width: **32 bits**, matching `bert_top`'s `W` parameter
   (change `W` if you choose another width). Use a PMA-direct or basic PCS
   mode that passes raw data bits, no 8b/10b or 64b/66b encoding and no

@@ -7,16 +7,18 @@ only the board can give. Everything here was prepared without the board; items m
 
 ## What the documents say about this board (read before buying anything)
 
-Sources: DE25-Standard user manual revD (V1.5, Nov 2025), Terasic XTS user manual,
+Sources: DE25-Standard user manual (October 7, 2025 edition), Terasic XTS user manual,
 Altera GTS Transceiver PHY User Guide 817660 v25.3.
 
 - **The only transceiver access is the HSMC connector.** All four GTS lanes go there,
   rated up to 10 Gbps NRZ. No SMA, SFP or other path on the board.
 - **The GTS reference clock also comes in through the HSMC connector**, at the
-  `HSMC_XCVR_RX_P[6]/[7]` positions (FPGA pins AP120 / AT120). The manual lists no
-  on-board oscillator for it. **confirm** against the schematic in Terasic's resource
-  package; if true, nothing runs (not even internal loopback) without a card that
-  supplies the clock.
+  `HSMC_XCVR_RX_P[6]` position (FPGA pin AP120, "GTS Reference Clock"). AT120 at
+  `HSMC_XCVR_RX_P[7]` is a second refclk input ("GTS RX Reference Clock"). **Confirmed
+  in the manual:** the board's programmable PLL (Figure 3-16) drives only the 50, 25,
+  125 and 150 MHz fabric, HPS, configuration and DDR4 clocks and the peripheral clocks,
+  nothing to the GTS. So nothing runs, not even internal loopback, until a card on the
+  HSMC connector puts a clock on AP120.
 - **The XTS-HSMC card breaks out lanes 0 to 3 to SMA** on matching pins, but leaves the
   reference-clock pins unconnected and has no oscillator. Its clock SMAs go to fabric
   clock pins, which cannot feed the GTS PLL. On its own it is not enough.
@@ -32,8 +34,9 @@ Altera GTS Transceiver PHY User Guide 817660 v25.3.
    Needed: an HSMC adapter with the four lanes on SMA and 156.25 MHz on pins 6/8
    (100 to 380 MHz allowed, AC-coupled, 0.6 to 1.7 Vppd). Read the schematic first for
    AC caps on those lines. Decision for Drew.
-2. **Pins.** Fill the transceiver and refclk pin assignments in `platform/bert_top.qsf`
-   from the schematic (template is in the file).
+2. **Pins.** Lane 0 and the refclk are assigned in `platform/bert_top.qsf` from the
+   manual (TX AU129, RX AT135, refclk AP120). Check them against the Quartus pin
+   planner when the GTS PHY IP is generated.
 3. **Quartus project.** Quartus Prime Pro 25.1 or later (Terasic's Linux image uses a
    25.1 GHRD; Agilex 5 E-series needs no paid license). Generate the GTS PHY IP:
    PMA Direct, 32-bit, 3.125 Gbps, 156.25 MHz refclk, "Enable Avalon MM interface"
